@@ -68,6 +68,75 @@ SHA를 유지합니다. 최신 `main`보다 오래된 이벤트는 건너뜁니�
 재시작에도 유지됩니다. 수동으로 활성 워커를 **재생성**한 경우 새 컨테이너는
 paused이므로 경로·다른 워커 중지 여부를 확인한 뒤 `SIGUSR2`가 필요합니다.
 
+### 재부팅 후 워커 자동 복구
+
+`editor-runner` 계정의 cron이 부팅 시와 매분 릴리스에 지정된 워커를 확인합니다.
+검토된 감시 코드는 `/srv/zoj-editor/config/worker-watchdog`에 별도로 복사하며
+GitHub 작업 사본이나 서비스 checkout을 실행 경로로 사용하지 않습니다.
+`manifest.json`에 설치한 Git SHA와 파일 해시를 기록합니다. 디렉터리는 0700,
+설치 파일과 상태·로그는 0600으로 유지합니다. 이 설치는 API·프런트엔드·DB
+릴리스를 바꾸거나 실행 중인 워커를 중단하지 않습니다.
+
+감시는 배포·백업과 같은 `config/deploy.lock`을 얻은 경우에만 복구합니다.
+`release.env`의 **EDITOR_WORKER_SERVICE**와 그 색상의
+**EDITOR_BLUE_WORKER_IMAGE / EDITOR_GREEN_WORKER_IMAGE**를 기준으로 기존
+컨테이너의 소유권·이미지·실행 명령을 확인합니다. 선택된 컨테이너가 중지되어
+있으면 해당 컨테이너만 시작하고 현재 시작 이후의 준비 상태를 기다립니다.
+컨테이너를 새로 만들거나 이미지를 받지 않으며 다른 워커를 함께 켜지 않습니다.
+정상 실행 중인 워커와 실행 중 작업은 그대로 둡니다. 실행 중인 활성 워커를
+의도적으로 drain한 경우에는 자동으로 drain을 해제하지 않습니다.
+
+배포 중, `config/recovery-required`가 있는 경우, 다른 워커가 실행 중인 경우,
+선택된 컨테이너가 없거나 이미지·명령이 다른 경우에는 자동 변경을 멈추고
+진단을 남깁니다. 반복 시작은 최대 3회 뒤 30분간 쉬고, 30분 이상 안정적으로
+실행되어야 시도 횟수를 초기화합니다. 일시적인 실패는 재시도 간격을 둡니다.
+확인 결과는
+설치 디렉터리의 `state.json`과 크기를 제한한 `watchdog.log`·`watchdog.log.1`에
+보관합니다. API의 `/api/health`만 정상이라고 워커가 활성 상태라고 판단하지
+않습니다.
+
+검토된 운영 도구 commit에서 다음 명령으로 설치·갱신합니다. SHA는 실제
+검토한 commit의 전체 40자리 값입니다. 설치기는 기존 사용자 cron의 다른
+작업·환경 설정을 유지하고 관리 블록 하나만 갱신합니다. 이 작업은
+`zoj-editor` 호스트의 `editor-runner`(UID 999) 계정으로 실행합니다.
+
+```sh
+bash deploy/install-worker-watchdog.sh <검토한-40자리-Git-SHA>
+/usr/bin/python3 /srv/zoj-editor/config/worker-watchdog/worker_watchdog.py --check
+```
+
+계획된 워커 중지·유지보수 전에는 같은 lock 안에서 `disabled` 파일을 만듭니다.
+파일이 있는 동안에는 cron이 워커를 다시 켜지 않습니다. 작업이 끝나면 같은
+lock 안에서 파일을 지우고 `--check`로 확인합니다. 이후 부팅·분 단위 감시가
+다시 적용됩니다. 워커를 중지하지 않고 drain만 했다면 기존 `SIGUSR2` 재개
+절차를 직접 진행해야 합니다.
+
+```sh
+(
+  exec 9>/srv/zoj-editor/config/deploy.lock
+  flock -w 120 9
+  umask 077
+  touch /srv/zoj-editor/config/worker-watchdog/disabled
+)
+
+# 유지보수 완료 후
+(
+  exec 9>/srv/zoj-editor/config/deploy.lock
+  flock -w 120 9
+  rm -- /srv/zoj-editor/config/worker-watchdog/disabled
+)
+```
+
+감시 설치를 되돌릴 때는 아래 명령으로 **관리 cron 블록만 제거**합니다.
+다른 cron 작업과 컨테이너·큐·릴리스는 변경하지 않으며 진단 파일도 남깁니다.
+`crontab.before` 전체를 덮어 복원하면 이후 추가한 다른 작업을 잃을 수 있으므로
+통째로 복원하지 않습니다. 이전 감시 버전이 필요하면 해당 검토 commit의
+설치기를 다시 실행합니다.
+
+```sh
+bash /srv/zoj-editor/config/worker-watchdog/install-worker-watchdog.sh --remove
+```
+
 공유 DB의 현재 revision이 같으면 마이그레이션을 실행하지 않습니다.
 새 revision은 `app/deployment.py`에 정확한 파일 SHA256과 함께 온라인
 호환성이 검토된 경우에만 적용합니다. 기존 API·워커와 호환되는 additive

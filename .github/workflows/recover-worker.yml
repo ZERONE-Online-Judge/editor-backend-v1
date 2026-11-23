@@ -1,26 +1,90 @@
-name: Recover selected Editor worker
+name: Maintain selected Editor worker
 on:
   push:
     branches: [codex/editor-worker-reboot]
-    paths: [.github/workflows/recover-worker.yml, deploy/recover-worker.py]
+    paths:
+      - .github/workflows/recover-worker.yml
+      - deploy/install-worker-watchdog.sh
+      - deploy/worker_watchdog.py
+      - deploy/tests/test_worker_watchdog_install.py
+      - tests/test_worker_watchdog.py
+      - deploy/README.md
 permissions:
   contents: read
 jobs:
-  recover:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check installer and isolated recovery rules
+        run: |
+          bash -n deploy/install-worker-watchdog.sh
+          python3 -m unittest discover -s deploy/tests -p test_worker_watchdog_install.py
+          python3 -m unittest discover -s tests -p test_worker_watchdog.py
+  install:
+    needs: checks
     runs-on: [self-hosted, zoj-editor, editor-backend]
     environment: production
     timeout-minutes: 5
     concurrency:
-      group: editor-worker-recovery
+      group: editor-worker-watchdog-install
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Recover the existing release-selected worker
+      - name: Install the reviewed private worker watchdog
         shell: bash
         run: |
           set -euo pipefail
-          exec 9>/srv/zoj-editor/config/deploy.lock
-          flock -w 120 9
-          python3 deploy/recover-worker.py
+          [[ $(/usr/bin/systemctl is-enabled cron.service) == enabled ]] || {
+            echo 'cron.service must be persistently enabled before installing reboot recovery.' >&2
+            exit 1
+          }
+          /usr/bin/systemctl is-active --quiet cron.service
+          bash deploy/install-worker-watchdog.sh "$GITHUB_SHA"
+      - name: Inspect the selected worker without interrupting it
+        run: /usr/bin/python3 /srv/zoj-editor/config/worker-watchdog/worker_watchdog.py --check
+      - name: Verify a fresh healthy cron heartbeat
+        shell: bash
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import stat
+          import time
+
+          started = time.time()
+          deadline = time.monotonic() + 75
+          path = Path('/srv/zoj-editor/config/worker-watchdog/state.json')
+          while time.monotonic() < deadline:
+              try:
+                  descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+              except FileNotFoundError:
+                  time.sleep(5)
+                  continue
+              with os.fdopen(descriptor) as stream:
+                  details = os.fstat(stream.fileno())
+                  if not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid() or details.st_mode & 0o077:
+                      raise SystemExit('The watchdog heartbeat must be a private regular runner-owned file.')
+                  result = json.load(stream)
+              last_run = result.get('last_run')
+              if isinstance(last_run, (int, float)) and last_run > started:
+                  if result.get('healthy') is not True or result.get('code') not in ('healthy', 'recovered'):
+                      raise SystemExit('The cron watchdog ran but did not report a healthy selected worker.')
+                  print(json.dumps({'cron_heartbeat': 'verified', 'last_run': last_run, 'code': result['code']}))
+                  break
+              time.sleep(5)
+          else:
+              raise SystemExit('No fresh healthy cron heartbeat arrived within 75 seconds.')
+          PY
+          /usr/bin/python3 /srv/zoj-editor/config/worker-watchdog/worker_watchdog.py --check
