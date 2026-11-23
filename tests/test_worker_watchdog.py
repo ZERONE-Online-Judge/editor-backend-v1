@@ -102,8 +102,9 @@ class FakeDocker:
             field = args[3].removeprefix("{{json ").removesuffix("}}")
             return json.dumps(self.nodes[args[-1]][field])
         if op == "image":
-            assert args[2:5] == ["inspect", "--format", "{{json .Id}}"]
-            return json.dumps(self.digest)
+            raise AssertionError(
+                "An existing container must not depend on a mutable tag or retained image record"
+            )
         if op == "exec":
             if args[2] == self.database:
                 assert args[3] == "psql", args
@@ -205,6 +206,20 @@ class WorkerWatchdogTests(unittest.TestCase):
             [["start", self.fake.selected], ["kill", "--signal=SIGUSR2", self.fake.selected]],
         )
 
+    def test_rebuilt_tag_or_removed_image_record_does_not_replace_the_selected_worker(self):
+        # Frontend releases rebuild the same backend SHA tag without replacing
+        # the selected worker. Its immutable image can subsequently lose its
+        # registry record while Docker can still start the existing container.
+        actual_image = "sha256:" + "9" * 64
+        self.fake.nodes[self.fake.selected][".Image"] = actual_image
+        self.stop_selected()
+        result = self.run_watchdog()
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["budget_key"], self.fake.selected + ":" + actual_image)
+        self.assertEqual(self.fake.nodes[self.fake.selected][".Image"], actual_image)
+        self.assertEqual(self.fake.actions[0], ["start", self.fake.selected])
+        self.assertFalse(any(arguments[1] == "image" for arguments in self.fake.calls))
+
     def test_check_mode_never_starts_signals_or_writes_state(self):
         self.stop_selected()
         result = self.run_watchdog(check_only=True)
@@ -272,7 +287,7 @@ class WorkerWatchdogTests(unittest.TestCase):
         original = copy.deepcopy(self.fake.nodes[self.fake.selected])
         cases = (
             (".Config.Image", "zoj-editor-api:wrong", "worker_image_mismatch"),
-            (".Image", "sha256:" + "9" * 64, "worker_image_digest_mismatch"),
+            (".Image", "sha256:invalid", "worker_image_digest_mismatch"),
             (".Config.Cmd", ["python", "other.py"], "worker_command_mismatch"),
             (".Config.Entrypoint", ["sh", "-lc"], "worker_entrypoint_mismatch"),
             (".Config.Labels", {"com.docker.compose.project": "wrong", "com.docker.compose.service": "worker-blue"}, "worker_ownership_mismatch"),

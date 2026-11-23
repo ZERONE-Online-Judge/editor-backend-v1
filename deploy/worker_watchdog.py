@@ -207,8 +207,11 @@ class WorkerWatchdog:
         self.detail['container'] = cid
         self.require(self.inspect(cid, '.Config.Image') == selected['image'], 'worker_image_mismatch')
         actual = self.inspect(cid, '.Image')
-        expected = json.loads(self.docker('image', 'inspect', '--format', '{{json .Id}}', selected['image']))
-        self.require(actual == expected, 'worker_image_digest_mismatch')
+        # Frontend deployments may rebuild the same backend SHA tag while the
+        # worker deliberately retains its original immutable image. Start only
+        # this existing container; never resolve the mutable tag to recreate it.
+        self.require(isinstance(actual, str) and bool(re.fullmatch(r'sha256:[0-9a-f]{64}', actual)), 'worker_image_digest_mismatch')
+        self.detail['runtime_image_id'] = actual
         self.require(self.inspect(cid, '.Config.Cmd') == ['python', '-m', 'app.worker'], 'worker_command_mismatch')
         self.require(self.inspect(cid, '.Config.Entrypoint') in (None, []), 'worker_entrypoint_mismatch')
         labels = self.inspect(cid, '.Config.Labels')

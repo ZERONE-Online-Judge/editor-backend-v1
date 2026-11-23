@@ -83,6 +83,10 @@ GitHub 작업 사본이나 서비스 checkout을 실행 경로로 사용하지 �
 컨테이너의 소유권·이미지·실행 명령을 확인합니다. 선택된 컨테이너가 중지되어
 있으면 해당 컨테이너만 시작하고 현재 시작 이후의 준비 상태를 기다립니다.
 컨테이너를 새로 만들거나 이미지를 받지 않으며 다른 워커를 함께 켜지 않습니다.
+프런트엔드만 배포해도 같은 백엔드 SHA 태그가 다시 빌드될 수 있으므로,
+현재 태그의 이미지 ID와 비교하지 않습니다. 선택된 기존 컨테이너의 선언된
+SHA 태그와 불변 런타임 이미지 ID를 확인·기록하고 같은 컨테이너만 시작합니다.
+설치 검증에서는 실제 워커 안의 소스도 해당 백엔드 commit과 대조합니다.
 정상 실행 중인 워커와 실행 중 작업은 그대로 둡니다. 실행 중인 활성 워커를
 의도적으로 drain한 경우에는 자동으로 drain을 해제하지 않습니다.
 
@@ -99,8 +103,10 @@ GitHub 작업 사본이나 서비스 checkout을 실행 경로로 사용하지 �
 검토한 commit의 전체 40자리 값입니다. 설치기는 기존 사용자 cron의 다른
 작업·환경 설정을 유지하고 관리 블록 하나만 갱신합니다. 이 작업은
 `zoj-editor` 호스트의 `editor-runner`(UID 999) 계정으로 실행합니다.
+소스 대조에 필요한 운영 백엔드 commit이 Git checkout에 있어야 합니다.
 
 ```sh
+python3 deploy/check-worker-source.py
 bash deploy/install-worker-watchdog.sh <검토한-40자리-Git-SHA>
 /usr/bin/python3 /srv/zoj-editor/config/worker-watchdog/worker_watchdog.py --check
 ```
