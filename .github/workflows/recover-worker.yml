@@ -51,6 +51,22 @@ jobs:
           }
           /usr/bin/systemctl is-active --quiet cron.service
           bash deploy/install-worker-watchdog.sh "$GITHUB_SHA"
+      - name: Inspect selected image provenance
+        run: |
+          python3 - <<'PY'
+          import json
+          import sys
+          sys.path.insert(0, 'deploy')
+          from worker_watchdog import WorkerWatchdog
+          watchdog = WorkerWatchdog()
+          selected = watchdog.read_release()
+          for cid in watchdog.containers(selected['service'], all_states=True):
+              actual = watchdog.inspect(cid, '.Image')
+              print(json.dumps({'container': cid, 'configured_image': watchdog.inspect(cid, '.Config.Image'), 'actual_image': actual, 'entrypoint': watchdog.inspect(cid, '.Config.Entrypoint')}))
+              for image in (actual, selected['image']):
+                  metadata = json.loads(watchdog.docker('image', 'inspect', image))[0]
+                  print(json.dumps({'image': image, 'id': metadata['Id'], 'created': metadata['Created'], 'labels': metadata.get('Config', {}).get('Labels')}))
+          PY
       - name: Inspect the selected worker without interrupting it
         run: /usr/bin/python3 /srv/zoj-editor/config/worker-watchdog/worker_watchdog.py --check
       - name: Verify a fresh healthy cron heartbeat
