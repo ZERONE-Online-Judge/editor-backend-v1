@@ -99,6 +99,93 @@ def test_existing_tex_image_metadata_survives_target_remapping_and_rendering(mon
     assert r'width=0.6\linewidth' in tex and 'height=15pt' in tex and r'\scalebox{1.5}' in tex
 
 
+
+def test_offline_html_uses_responsive_default_but_preserves_explicit_sizes(monkeypatch):
+    monkeypatch.setattr('app.storage.read_blob', lambda sha: raster())
+    for source in ['![Default](diagram.png)', '<img src="diagram.png">',
+                   '<img src="diagram.png" data-zoj-width="invalid">',
+                   r'\includegraphics{diagram.png}']:
+        result = html_section(source, files('diagram.png'))
+        assert 'max-width:clamp(70%, calc(40% + 288px), 100%)' in result
+        assert ';width:' not in result and 'height:auto' in result
+    for size in ['25%', '100%', '720px']:
+        result = html_section(f'<img src="diagram.png" data-zoj-width="{size}">', files('diagram.png'))
+        assert 'max-width:100%;' in result and ';width:' + size in result
+    result = html_section(r'\includegraphics*[width=6cm,height=20pt,scale=1.5]{diagram.png}', files('diagram.png'))
+    assert 'width:226.8px' in result and 'height:26.6667px' in result and 'zoom:1.5' in result
+    assert 'max-width:66.6667%' in result
+
+
+def test_explicit_user_width_replaces_legacy_height_and_zoom_in_html_and_pdf(monkeypatch):
+    monkeypatch.setattr('app.storage.read_blob', lambda sha: raster())
+    source = '<img src="diagram.png" data-zoj-width="50%" data-tex-width="60%" data-tex-height="20px" data-tex-scale="1.5">'
+    result = html_section(source, files('diagram.png'))
+    style = result.split('style="', 1)[1].split('"', 1)[0]
+    assert 'max-width:100%' in style and 'width:50%' in style and 'height:auto' in style
+    assert 'height:20px' not in style and 'zoom:' not in style
+    tex = tex_section(source, files('diagram.png'), {})
+    assert r'\zojsizedimage{' in tex and r'{0.5\linewidth}' in tex
+    assert 'height=' not in tex and r'\scalebox' not in tex
+
+
+@pytest.mark.parametrize('attributes, expected_width, expected_height', [
+    ('width="640" height="120"', '640px', '120px'),
+    ('width="75%" height="120px"', '75%', '120px'),
+    ('width="20000"', '4096px', None),
+    ('data-tex-width="50%" width="640" data-tex-height="32px" height="120"', '50%', '32px'),
+    ('data-tex-width="invalid" width="640" data-tex-height="invalid" height="120"', '640px', '120px'),
+])
+def test_native_html_image_dimensions_survive_remap_html_and_pdf(monkeypatch, attributes, expected_width, expected_height):
+    monkeypatch.setattr('app.storage.read_blob', lambda sha: raster())
+    source = '<img src="diagram.png" ' + attributes + '>'
+    parsed, = images(source)
+    assert parsed.legacy_width == expected_width and parsed.legacy_height == expected_height
+    remapped = rewrite(source, files('diagram.png'), {'diagram.png': 'asset://asset-7'})
+    assert 'data-tex-width="' + expected_width + '"' in remapped
+    if expected_height:
+        assert 'data-tex-height="' + expected_height + '"' in remapped
+    result = html_section(source, files('diagram.png'))
+    style = result.split('style="', 1)[1].split('"', 1)[0]
+    assert 'max-width:100%' in style and 'width:' + expected_width in style
+    tex = tex_section(source, files('diagram.png'), {})
+    expected_tex_width = f"{float(expected_width[:-1]) / 100:g}\\linewidth" if expected_width.endswith('%') else f"{float(expected_width[:-2]) * .75:g}pt"
+    assert expected_tex_width in tex
+    if expected_height:
+        assert 'height=' + f"{float(expected_height[:-2]) * .75:g}pt" in tex
+        assert 'height:' + expected_height in style
+
+
+@pytest.mark.parametrize('attributes', ['width="bad" height="auto"', 'width="-1"', 'width="0" height="0px"',
+                                         'width="calc(100% - 5px)"', 'width="1e3"', 'data-tex-scale="1"'])
+def test_invalid_native_dimensions_and_identity_scale_keep_automatic_layout(monkeypatch, attributes):
+    monkeypatch.setattr('app.storage.read_blob', lambda sha: raster())
+    source = '<img src="diagram.png" ' + attributes + '>'
+    result = html_section(source, files('diagram.png'))
+    style = result.split('style="', 1)[1].split('"', 1)[0]
+    assert 'max-width:clamp(70%, calc(40% + 288px), 100%)' in style
+    assert ';width:' not in style and ';zoom:' not in style
+    tex = tex_section(source, files('diagram.png'), {})
+    assert r'\zojimage{' in tex and r'\zojfitimage{' not in tex
+
+
+def test_explicit_user_width_overrides_native_dimensions_and_identity_scale(monkeypatch):
+    monkeypatch.setattr('app.storage.read_blob', lambda sha: raster())
+    source = '<img src="diagram.png" width="640" height="120" data-zoj-width="25%" data-tex-scale="2">'
+    result = html_section(source, files('diagram.png'))
+    style = result.split('style="', 1)[1].split('"', 1)[0]
+    assert 'width:25%' in style and 'height:auto' in style and 'zoom:' not in style
+    assert 'height:120px' not in style
+    tex = tex_section(source, files('diagram.png'), {})
+    assert r'{0.25\linewidth}' in tex and 'height=' not in tex and r'\scalebox' not in tex
+
+
+def test_default_pdf_caps_unsized_tex_images_without_rewriting_authored_options():
+    for source in [r'\includegraphics{diagram.png}', r'\includegraphics*[angle=90]{diagram.png}', r'\includegraphics[scale=1]{diagram.png}']:
+        assert tex_section(source, files('diagram.png'), {}) == r'\zojdefaultimage{' + source + '}'
+    for options in [r'width=.5\linewidth', 'width=6cm,height=2cm', 'height=25pt', 'scale=.5']:
+        source = r'\includegraphics[' + options + ']{diagram.png}'
+        assert tex_section(source, files('diagram.png'), {}) == source
+
 def test_sources_are_scoped_and_ambiguous_paths_never_guess():
     assert local_name('../../files/diagram.png', files('diagram.png')) == 'diagram.png'
     assert local_name('private/diagram.png', files('diagram.png')) is None
@@ -379,5 +466,41 @@ def test_real_offline_pdf_renders_inline_raster_image_layout(owner, problem):
         result = render_statements(SimpleNamespace(id='real-inline-image-render', document=doc), sandbox)
         assert result['korean']['pdf'] == 'OK', result
         assert result['korean']['pdf_size'] > 1000
+    finally:
+        sandbox.close()
+
+
+@pytest.mark.sandbox
+@pytest.mark.skipif(os.environ.get('RUN_SANDBOX_TESTS') != '1', reason='Real Editor renderer image required')
+def test_real_pdf_default_cap_matches_responsive_browser_breakpoints():
+    """Exercise the production TeX macros, including actual image resizing."""
+    from app.config import get_settings
+    from app.sandbox import Sandbox
+    import re
+    sandbox = Sandbox()
+    try:
+        folder = sandbox.new_folder()
+        picture = io.BytesIO()
+        PillowImage.new('RGB', (1600, 600), (10, 20, 30)).save(picture, format='PNG')
+        (folder / 'wide.png').write_bytes(picture.getvalue())
+        preamble = statement_tex(empty_document('Image layout'), 'korean').split(r'\begin{document}', 1)[0]
+        commands = [r'\begin{document}']
+        for number, line in enumerate([360, 540, 720]):
+            commands.append(r'\begingroup\setlength{\linewidth}{' + str(line) + r'pt}\setbox2=\hbox{\zojimage{wide.png}}\typeout{ZOJWIDTH'
+                            + str(number) + r':\the\wd2}\endgroup')
+        commands.append(r'\begingroup\setlength{\linewidth}{540pt}\setbox2=\hbox{\zojsizedimage{wide.png}{540pt}}\typeout{ZOJEXPLICIT:\the\wd2}\endgroup')
+        commands.append(r'Layout check\end{document}')
+        (folder / 'statement.tex').write_text(preamble + '\n'.join(commands))
+        run = sandbox.execute(folder, ['xelatex', '-no-shell-escape', '-halt-on-error', '-interaction=nonstopmode', 'statement.tex'],
+                              cpu_ms=60000, memory_mb=1024, output_bytes=16 * 1024 * 1024, wall_seconds=90,
+                              image=get_settings().render_image, export_files=['statement.pdf'])
+        log = run['output'].decode('utf-8', 'replace') + run['stderr']
+        assert run['exit_code'] == 0 and run['status'] == 'ok', log[-8192:]
+        for number, expected in enumerate([360, 432, 504]):
+            match = re.search('ZOJWIDTH' + str(number) + r':([0-9.]+)pt', log)
+            assert match and abs(float(match[1]) - expected) < .05, log[-8192:]
+        explicit = re.search(r'ZOJEXPLICIT:([0-9.]+)pt', log)
+        assert explicit and abs(float(explicit[1]) - 540) < .05, log[-8192:]
+        assert (folder / 'run/statement.pdf').is_file()
     finally:
         sandbox.close()

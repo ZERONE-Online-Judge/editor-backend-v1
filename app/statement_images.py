@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
-_IMAGE = re.compile(r'''<img\b(?:[^>"']|"[^"]*"|'[^']*')*>|!\[(?P<alt>(?:\\.|[^\]\\])*)\]\((?P<src>[^\s()]+)(?:\s+["'][^\n]*?["'])?\)|\\includegraphics(?:\[(?P<options>[^\]\n]*)\])?\{(?P<texsrc>[^{}\n]+)\}''', re.I)
+_IMAGE = re.compile(r'''<img\b(?:[^>"']|"[^"]*"|'[^']*')*>|!\[(?P<alt>(?:\\.|[^\]\\])*)\]\((?P<src>[^\s()]+)(?:\s+["'][^\n]*?["'])?\)|\\includegraphics\*?(?:\[(?P<options>[^\]\n]*)\])?\{(?P<texsrc>[^{}\n]+)\}''', re.I)
 _PROTECTED = re.compile(r"<!--[\s\S]*?-->|<(pre|code)\b[^>]*>[\s\S]*?</\1\s*>|\\begin\{(verbatim\*?|lstlisting)\}[\s\S]*?\\end\{\2\}", re.I)
 _LINK = re.compile(r"(?<!!)\[[^\]\n]*\]\((?P<src>[^\s()]+)(?:\s+[\"'][^\n]*?[\"'])?\)")
 _DEFINITION = re.compile(r"(?m)^ {0,3}\[(?P<label>(?:\\.|[^\]\\\n]){1,999})\]:[ \t]*(?:\n[ \t]*)?(?P<src><[^<>\n]+>|[^\s<>]+)[^\n]*(?:\n|$)")
@@ -47,6 +47,27 @@ def width(value):
         return None
     number = min(100 if match[2] == "%" else 4096, max(1, float(match[1])))
     return f"{number:g}{match[2]}"
+
+
+def _native_dimension(value):
+    """Only positive plain HTML dimensions may override the automatic cap."""
+    raw = str(value or "").strip()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(%|px)?", raw)
+    if not match or not math.isfinite(number := float(match[1])) or number <= 0:
+        return None
+    return width(raw if match[2] else f"{min(4096, number):g}px")
+
+
+def _tex_dimension(value):
+    value = value.strip()
+    fraction = re.fullmatch(r"(\d*(?:\.\d+)?)\\(?:textwidth|linewidth|columnwidth)", value)
+    if fraction:
+        return width(f"{float(fraction[1] or 1) * 100:g}%")
+    dimension = re.fullmatch(r"(\d+(?:\.\d+)?|\.\d+)\s*(cm|mm|pt|px)", value)
+    if not dimension:
+        return None
+    factor = {"cm": 37.8, "mm": 3.78, "pt": 4 / 3, "px": 1}[dimension[2]]
+    return width(f"{float(dimension[1]) * factor:g}px")
 
 
 def _masked(text):
@@ -119,15 +140,21 @@ def images(text):
                 raw_scale = 0
             yield Image(*match.span(), attrs.get("src") or "", attrs.get("alt") or "",
                         align if align in {"left", "center", "right"} else "center",
-                        width(attrs.get("data-zoj-width")), legacy_width=width(attrs.get("data-tex-width")),
-                        legacy_height=width(attrs.get("data-tex-height")),
+                        width(attrs.get("data-zoj-width")),
+                        legacy_width=width(attrs.get("data-tex-width")) or _native_dimension(attrs.get("width")),
+                        legacy_height=width(attrs.get("data-tex-height")) or _native_dimension(attrs.get("height")),
                         legacy_scale=min(4, max(.1, raw_scale)) if math.isfinite(raw_scale) and raw_scale > 0 else None)
         elif match["texsrc"] is not None:
             options = dict(part.strip().split("=", 1) for part in (match["options"] or "").split(",") if "=" in part)
-            value = options.get("width", "").strip()
-            fraction = re.fullmatch(r"(\d*(?:\.\d+)?)\\(?:textwidth|linewidth|columnwidth)", value)
-            dimension = width(f"{float(fraction[1] or 1) * 100:g}%") if fraction else width(value)
-            yield Image(*match.span(), match["texsrc"], "", "center", dimension, "tex")
+            dimension = _tex_dimension(options.get("width", ""))
+            height = _tex_dimension(options.get("height", ""))
+            try:
+                raw_scale = float(options.get("scale", ""))
+            except (TypeError, ValueError):
+                raw_scale = 0
+            yield Image(*match.span(), match["texsrc"], "", "center", kind="tex",
+                        legacy_width=dimension, legacy_height=height,
+                        legacy_scale=min(4, max(.1, raw_scale)) if math.isfinite(raw_scale) and raw_scale > 0 else None)
         else:
             yield Image(*match.span(), html.unescape(match["src"].strip("<>")),
                         re.sub(r"\\(.)", r"\1", match["alt"]), kind="markdown")
@@ -258,10 +285,15 @@ def html_section(text, files, *, embed=False, prefix="../../files"):
         if len(content) > MAX_IMAGE_BYTES:
             raise ValueError(f"지문 이미지 '{name}'는 16MiB 이하여야 합니다.")
         src = f"data:{mime};base64,{base64.b64encode(content).decode()}" if embed else f"{prefix}/{name}"
-        style = f"max-width:100%;height:auto;display:block;margin-left:{'0' if image.align == 'left' else 'auto'};margin-right:{'0' if image.align == 'right' else 'auto'}"
+        # An explicit user width replaces imported height/scale constraints;
+        # otherwise preserve the authored dimensions and natural small images.
+        scale = image.legacy_scale if not image.width and image.legacy_scale != 1 else None
+        authored = image.width or image.legacy_width or image.legacy_height or scale
+        maximum = f"{100 / max(1, scale or 1):g}%" if authored else "clamp(70%, calc(40% + 288px), 100%)"
+        style = f"max-width:{maximum};height:auto;display:block;margin-left:{'0' if image.align == 'left' else 'auto'};margin-right:{'0' if image.align == 'right' else 'auto'}"
         if dimension := image.width or image.legacy_width: style += f";width:{dimension}"
         if image.legacy_height and not image.width: style += f";height:{image.legacy_height}"
-        if image.legacy_scale: style += f";zoom:{image.legacy_scale:g}"
+        if scale: style += f";zoom:{scale:g}"
         changes[(image.start, image.end)] = image_tag(image, src).replace(">", f' style="{style}">', 1)
         if image.definition_line: changes[image.definition_line] = ""
     return apply_changes(text, changes, escape=True)
@@ -293,8 +325,13 @@ def tex_section(text, files, output, *, strict=True):
     from .storage import read_blob
     changes = {}
     for image in sorted(images(text), key=lambda item: item.start):
-        # Preserve existing TeX as-is; the renderer already supplies its files.
+        # Preserve authored TeX dimensions; apply the default cap to TeX
+        # images with no size option without changing their source files.
         if image.kind == "tex":
+            raw = text[image.start:image.end]
+            options = _IMAGE.fullmatch(raw)["options"] or ""
+            if not re.search(r"(?:^|,)\s*(?:width|height)\s*=", options) and image.legacy_scale in {None, 1}:
+                changes[(image.start, image.end)] = r"\zojdefaultimage{" + raw + "}"
             continue
         name = local_name(image.src, files)
         if not name:
@@ -320,13 +357,13 @@ def tex_section(text, files, output, *, strict=True):
                 else f"{float(dimension[:-2]) * 0.75:g}pt") if dimension else None
         include = (r"\zojsizedimage{" + identifier + "}{" + size + "}" if size
                    else r"\zojimage{" + identifier + "}")
-        if image.legacy_height or image.legacy_scale:
+        if not image.width and (image.legacy_height or image.legacy_scale not in {None, 1}):
             options = ["width=" + size] if size else []
             if image.legacy_height and not image.width:
                 height = image.legacy_height
                 options.append("height=" + (f"{float(height[:-1]) / 100:g}\\textheight" if height.endswith('%') else f"{float(height[:-2]) * .75:g}pt"))
             include = r"\includegraphics" + ("[" + ",".join(options) + "]" if options else "") + "{" + identifier + "}"
-            if image.legacy_scale: include = f"\\scalebox{{{image.legacy_scale:g}}}{{{include}}}"
+            if image.legacy_scale not in {None, 1}: include = f"\\scalebox{{{image.legacy_scale:g}}}{{{include}}}"
             include = r"\zojfitimage{" + include + "}"
         environment = {"left": "flushleft", "center": "center", "right": "flushright"}[image.align]
         changes[(image.start, image.end)] = "\n\\begin{" + environment + "}\n" + include + "\n\\end{" + environment + "}\n"

@@ -20,7 +20,10 @@ def statement_tex(doc, language, *, image_files=None, strict_images=True):
     statement = effective(doc,language)
     title = tex_escape(statement["name"] or doc["info"]["name"])
     result = [r"\documentclass[11pt]{article}", r"\usepackage[a4paper,margin=22mm]{geometry}", r"\usepackage{fontspec,xeCJK,amsmath,amssymb,graphicx,enumitem,hyperref}", r"\setCJKmainfont{Noto Sans CJK KR}", r"\setmainfont{DejaVu Sans}", r"\newcommand{\InputFile}{\section*{입력}}", r"\newcommand{\OutputFile}{\section*{출력}}", r"\newcommand{\Note}{\section*{노트}}", r"\newcommand{\Scoring}{\section*{부분 점수}}", r"\newcommand{\Interaction}{\section*{인터랙션}}",
-        r"\newcommand{\zojimage}[1]{\sbox0{\includegraphics{#1}}\ifdim\wd0>\linewidth\includegraphics[width=\linewidth]{#1}\else\usebox0\fi}",
+        # Match the browser's responsive cap (288 CSS pixels = 216 points).
+        r"\newlength{\zojdefaultwidth}",
+        r"\newcommand{\zojdefaultimage}[1]{\begingroup\setlength{\zojdefaultwidth}{\dimexpr.4\linewidth+216pt\relax}\ifdim\zojdefaultwidth>\linewidth\setlength{\zojdefaultwidth}{\linewidth}\fi\ifdim\zojdefaultwidth<.7\linewidth\setlength{\zojdefaultwidth}{.7\linewidth}\fi\sbox0{#1}\ifdim\wd0>\zojdefaultwidth\resizebox{\zojdefaultwidth}{!}{\usebox0}\else\usebox0\fi\endgroup}",
+        r"\newcommand{\zojimage}[1]{\zojdefaultimage{\includegraphics{#1}}}",
         r"\newcommand{\zojsizedimage}[2]{\ifdim#2>\linewidth\includegraphics[width=\linewidth]{#1}\else\includegraphics[width=#2]{#1}\fi}",
         r"\newcommand{\zojfitimage}[1]{\sbox0{#1}\ifdim\wd0>\linewidth\resizebox{\linewidth}{!}{\usebox0}\else\usebox0\fi}",
         r"\begin{document}", r"\begin{center}{\Large\bfseries " + title + r"}\end{center}", f"시간 제한: {doc['info']['time_limit_ms']}ms\\quad 메모리 제한: {doc['info']['memory_limit_mb']}MiB\n\n"]

@@ -31,3 +31,13 @@ commit prevents publishing a preview based on an outdated shared revision.
 Before deployment, run the Alembic migration to create `job_applications`.
 The existing backend deployment script runs migrations before starting the
 new API and worker. Deploy the backend before its new frontend.
+
+
+## 지문 이미지 크기와 정렬
+
+지문 이미지 도구에서 왼쪽·가운데·오른쪽 정렬과 너비를 설정할 수 있습니다.
+기본 크기는 본문 칸이 넓으면 최대 70%, 좁은 모바일 칸에서는 최대 100%로
+자동 조절하며 작은 원본을 강제로 확대하지 않습니다. 직접 지정한 너비는
+본문 너비를 넘지 않는 범위에서 적용하고, 새 너비를 지정하면 가져온 이미지의
+이전 높이·배율 대신 원본 비율을 사용합니다. 이 설정은 ZOJ 전송과 패키지의
+HTML·PDF에도 유지됩니다. 기존 TeX에 명시한 크기는 직접 변경할 때까지 보존합니다.
