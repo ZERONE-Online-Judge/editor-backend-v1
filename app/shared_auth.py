@@ -12,7 +12,7 @@ from contextlib import AsyncExitStack, aclosing
 from functools import lru_cache
 from uuid import uuid4
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from .config import get_settings
 from .db import User
@@ -178,15 +178,32 @@ def linked_user(db, identity):
     return user
 
 
+def sync_sso_handle(db, user, identity):
+    handle = identity.get("handle")
+    changed_at = identity.get("handle_changed_at")
+    if not handle or (user.sso_handle == handle and user.sso_handle_changed_at == changed_at):
+        return False
+    if user.id is None:
+        user.sso_handle = handle
+        user.sso_handle_changed_at = changed_at
+        return True
+
+    # Older responses must not replace a more recent ID saved by another
+    # request. The unique local handle remains independent of the SSO label.
+    newer = User.sso_handle_changed_at.is_(None)
+    if changed_at is not None:
+        newer = or_(newer, User.sso_handle_changed_at < changed_at)
+    result = db.execute(update(User).where(
+        User.id == user.id, User.central_account_id == identity["account_id"], newer,
+    ).values(sso_handle=handle, sso_handle_changed_at=changed_at).execution_options(synchronize_session=False))
+    db.refresh(user, attribute_names=["sso_handle", "sso_handle_changed_at"])
+    return bool(result.rowcount)
+
+
 def sync_user(db, identity, *, sso_profile=False):
     email, account_id = identity["email"].lower(), identity["account_id"]
     display_name = identity["display_name"]
     profile = {"sso_display_name": display_name} if sso_profile else {"display_name": display_name[:80]}
-    if sso_profile and identity["handle"]:
-        # The immutable SSO ID replaces the public alias. A request that began
-        # before enrollment can finish after one that already stored the ID.
-        # The unique local handle remains available to legacy Editor logins.
-        profile["sso_handle"] = identity["handle"]
     user = linked_user(db, identity)
     changed = False
     if not user:
@@ -202,23 +219,27 @@ def sync_user(db, identity, *, sso_profile=False):
         if getattr(user, field) != value:
             setattr(user, field, value)
             changed = True
-    if changed:
-        try:
+    try:
+        if sso_profile and sync_sso_handle(db, user, identity):
+            changed = True
+        if changed:
             db.commit()
-        except IntegrityError:
-            db.rollback()
-            # Concurrent first visits may both link the same legacy profile.
-            user = db.scalar(
-                select(User).where(
-                    User.central_account_id == account_id, User.email == email
-                )
+    except IntegrityError:
+        db.rollback()
+        # Concurrent first visits may both link the same legacy profile.
+        user = db.scalar(
+            select(User).where(
+                User.central_account_id == account_id, User.email == email
             )
-            if not user or (sso_profile and any(getattr(user, field) != value for field, value in profile.items())):
-                fail(
-                    "account_link_conflict",
-                    "계정 연결 상태를 관리자에게 확인해 주세요.",
-                    409,
-                )
+        )
+        if not user or (sso_profile and any(getattr(user, field) != value for field, value in profile.items())):
+            fail(
+                "account_link_conflict",
+                "계정 연결 상태를 관리자에게 확인해 주세요.",
+                409,
+            )
+        if sso_profile and sync_sso_handle(db, user, identity):
+            db.commit()
     # This capability belongs to the current trusted central identity, never to
     # the local profile. Re-evaluate it on every authenticated request so that a
     # central role change also takes effect in an already logged-in browser.

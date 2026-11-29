@@ -9,7 +9,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
 
-from app import sso_auth
+from app import shared_auth, sso_auth
 from app.auth_preflight import main as auth_preflight
 from app.config import get_settings
 from app.db import Access, Folder, Issue, Job, Problem, Revision, SessionLocal, User, now
@@ -167,6 +167,46 @@ def test_warm_sso_session_refreshes_temporary_id_without_relinking_user(problem,
         assert db.get(Revision, (problem, 0)).author_id == user_id
         assert db.get(Folder, folder).user_id == user_id
         assert db.scalar(select(Access).where(Access.problem_id == problem, Access.role == "READ"))
+
+
+def test_changed_sso_id_rejects_out_of_order_session_profiles(problem, owner, request):
+    central = request.getfixturevalue("central")
+    owner.cookies.set(sso_auth.COOKIE, TOKEN)
+    original = owner.get("/api/auth/me").json()
+    assert original["handle"] == "7ranger"
+    identity = central["identity"]
+    original_profile = dict(identity)
+
+    changed_at = 1_760_000_000
+    identity.update(handle="new.code", handle_changed_at=changed_at)
+    current = owner.get("/api/auth/me").json()
+    assert current["handle"] == "new.code"
+    assert (current["id"], current["account_id"]) == (original["id"], original["account_id"])
+
+    identity.clear()
+    identity.update(original_profile)
+    assert owner.get("/api/auth/me").json()["handle"] == "new.code"
+    identity.update(handle="previous.code", handle_changed_at=changed_at - 2_592_000)
+    assert owner.get(f"/api/problems/{problem}").json()["problem"]["owner"] == "new.code"
+
+
+def test_concurrent_refresh_with_stale_row_cannot_overwrite_new_sso_id(request):
+    central = request.getfixturevalue("central")
+    identity = central["identity"]
+    with SessionLocal() as db:
+        linked = shared_auth.sync_user(db, identity, sso_profile=True)
+        user_id = linked.id
+
+    changed_at = 1_760_000_000
+    with SessionLocal() as delayed:
+        old_row = delayed.get(User, user_id)
+        assert old_row.sso_handle == "7ranger"
+        with SessionLocal() as current:
+            shared_auth.sync_user(current, {**identity, "handle": "new.code", "handle_changed_at": changed_at},
+                                  sso_profile=True)
+        old_record = {**identity, "handle": "older.code", "handle_changed_at": changed_at - 2_592_000}
+        assert shared_auth.sync_sso_handle(delayed, old_row, old_record) is False
+        assert old_row.sso_handle == "new.code"
 
 
 def test_issue_comments_keep_text_without_exposing_old_names_or_author_ids(problem, owner, request):

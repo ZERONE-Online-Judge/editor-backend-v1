@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event, func
+from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event, func
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from .config import get_settings
@@ -29,6 +29,7 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(80))
     central_account_id: Mapped[str | None] = mapped_column(String(36),nullable=True,unique=True,index=True)
     sso_handle: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    sso_handle_changed_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     sso_display_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[int] = mapped_column(default=now)
 

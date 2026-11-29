@@ -13,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .config import get_settings
 from .domain import fail
-from .shared_auth import domain, linked_user, sync_user
+from .shared_auth import domain, linked_user, sync_sso_handle, sync_user
 
 COOKIE = "zoj_identity"
 MAX_RESPONSE_BYTES = 65536
@@ -26,6 +26,7 @@ class Identity(BaseModel):
     email: EmailStr
     display_name: str = Field(min_length=1, max_length=120)
     handle: str | None = Field(pattern=HANDLE_PATTERN)
+    handle_changed_at: int | None = Field(default=None, ge=0)
     is_service_master: bool = False
 
 
@@ -134,10 +135,10 @@ def local_member(db, target):
     if not target:
         return None
     member = linked_user(db, target)
-    if member and member.central_account_id == target["account_id"] and target["handle"]:
+    if member and member.central_account_id == target["account_id"]:
         # Share the authorized caller's transaction. A failed grant must not
         # make changes to another member or create a second local identity.
-        member.sso_handle = target["handle"]
+        sync_sso_handle(db, member, target)
     return member
 
 

@@ -15,6 +15,8 @@ from .db import engine
 ONLINE_MIGRATIONS: dict[str, str] = {
     # Two nullable profile columns. Legacy API and worker writes stay valid.
     "79a2f3335120": "201e2821dbf056c5829733754f5393c68b31388adc3d27580576beabe4ac8405",
+    # Nullable projection timestamp. Existing account rows stay valid.
+    "5c9242e74511": "85421339628207fb75a0d2453f7df08459087006a009edbd3ce4fccc84dd0285",
 }
 
 
