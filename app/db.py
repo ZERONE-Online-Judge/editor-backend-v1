@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event, func
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from .config import get_settings
 
@@ -22,9 +23,22 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     email: Mapped[str] = mapped_column(String(254), unique=True)
     handle: Mapped[str] = mapped_column(String(40), unique=True)
-    display_name: Mapped[str] = mapped_column(String(80))
+    display_name: Mapped[str] = mapped_column(String(120))
     central_account_id: Mapped[str | None] = mapped_column(String(36),nullable=True,unique=True,index=True)
+    sso_handle: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[int] = mapped_column(default=now)
+
+    @hybrid_property
+    def public_handle(self):
+        if get_settings().auth_mode == "sso":
+            return self.sso_handle or ""
+        return self.handle
+
+    @public_handle.expression
+    def public_handle(cls):
+        if get_settings().auth_mode == "sso":
+            return func.coalesce(cls.sso_handle, "")
+        return cls.handle
 
 
 class LoginCode(Base):

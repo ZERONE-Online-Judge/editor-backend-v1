@@ -51,9 +51,13 @@ class Settings(BaseSettings):
     auth_api_url: str = ""
     auth_bridge_secret: SecretStr | None = None
     auth_ca_file: Path | None = None
+    sso_api_url: str = ""
+    sso_public_origin: str = "https://sso.zoj.kr"
+    sso_client_secret: SecretStr | None = None
+    sso_ca_file: Path | None = None
     sso_cookie_domain: str | None = None
 
-    @field_validator("zoj_ca_file", "mail_relay_ca_file", "auth_ca_file", mode="before")
+    @field_validator("zoj_ca_file", "mail_relay_ca_file", "auth_ca_file", "sso_ca_file", mode="before")
     @classmethod
     def optional_ca(cls, value):
         return None if value == "" else value
@@ -66,13 +70,13 @@ class Settings(BaseSettings):
             raise ValueError("Unknown EDITOR_ENV")
         if self.mail_mode not in {"console", "smtp", "zoj"}:
             raise ValueError("EDITOR_MAIL_MODE must be console, smtp or zoj")
-        if self.auth_mode not in {"local","zoj"}:
-            raise ValueError("EDITOR_AUTH_MODE must be local or zoj")
+        if self.auth_mode not in {"local", "zoj", "sso"}:
+            raise ValueError("EDITOR_AUTH_MODE must be local, zoj or sso")
         if not 1 <= self.judge_concurrency <= 6:
             raise ValueError("EDITOR_JUDGE_CONCURRENCY must be 1 to 6")
         if self.judge_backend == "zoj" and not self.zoj_api_url:
             raise ValueError("ZOJ judging requires EDITOR_ZOJ_API_URL")
-        if self.auth_mode == "zoj":
+        if self.auth_mode == "zoj" or (self.auth_mode == "sso" and self.auth_bridge_secret):
             target = urlsplit(self.auth_api_url)
             if target.scheme not in {"http","https"} or not target.hostname or target.username or target.password or target.query or target.fragment or target.path.rstrip('/') != '/api':
                 raise ValueError("Set a fixed EDITOR_AUTH_API_URL ending in /api")
@@ -80,6 +84,19 @@ class Settings(BaseSettings):
                 raise ValueError("Set a separate EDITOR_AUTH_BRIDGE_SECRET of at least 32 characters")
             if self.env == "production" and target.scheme != "https":
                 raise ValueError("Production shared authentication requires HTTPS")
+        if self.auth_mode == "sso":
+            target = urlsplit(self.sso_api_url)
+            origin = urlsplit(self.sso_public_origin)
+            if not _http_endpoint(target) or target.path.rstrip("/") != "/api":
+                raise ValueError("Set a fixed EDITOR_SSO_API_URL ending in /api")
+            if not _http_endpoint(origin) or origin.path not in {"", "/"}:
+                raise ValueError("EDITOR_SSO_PUBLIC_ORIGIN must be an HTTP(S) origin")
+            if self.env == "production" and (target.scheme != "https" or origin.scheme != "https"):
+                raise ValueError("Production SSO requires HTTPS")
+            if (not self.sso_client_secret or len(self.sso_client_secret.get_secret_value()) < 32
+                    or self.sso_client_secret in (self.zoj_bridge_secret, self.auth_bridge_secret,
+                                                  self.mail_relay_secret)):
+                raise ValueError("Set a separate EDITOR_SSO_CLIENT_SECRET of at least 32 characters")
         if self.mail_mode == "zoj" and self.auth_mode != "zoj":
             mail_target = urlsplit(self.mail_relay_url)
             if mail_target.scheme not in {"http", "https"} or not mail_target.hostname or mail_target.username or mail_target.password or mail_target.query or mail_target.fragment or mail_target.path.rstrip("/") != "/api":
@@ -106,13 +123,18 @@ class Settings(BaseSettings):
                 raise ValueError("Production agent transport requires EDITOR_ZOJ_API_URL")
             if not self.public_origin.startswith("https://"):
                 raise ValueError("Production requires HTTPS")
-            if self.auth_mode != "zoj":
+            if self.auth_mode not in {"zoj", "sso"}:
                 raise ValueError("Production Editor requires shared ZOJ authentication")
             if len(self.session_secret) < 32 or "development-secret" in self.session_secret or "replace-with" in self.session_secret:
                 raise ValueError("Set a random production session secret")
             if not self.database_url.startswith("postgresql"):
                 raise ValueError("Production requires PostgreSQL")
         return self
+
+
+def _http_endpoint(url):
+    return (url.scheme in {"http", "https"} and bool(url.hostname)
+            and url.username is None and url.password is None and not url.query and not url.fragment)
 
 
 @lru_cache

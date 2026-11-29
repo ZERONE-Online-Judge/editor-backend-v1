@@ -7,9 +7,10 @@ from .db import session_dependency
 from .schema import Strict
 from . import shared_auth
 from .password_policy import validate_password
-from .auth_redirect import require_central_login
+from .auth_redirect import require_account_portal, require_central_login
 
-router = APIRouter(prefix="/api/auth/password", tags=["shared passwords"])
+router = APIRouter(prefix="/api/auth/password", tags=["shared passwords"],
+                   dependencies=[Depends(require_account_portal)])
 
 
 class Email(Strict):

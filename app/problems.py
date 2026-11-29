@@ -37,7 +37,7 @@ def problem_json(db, problem, user, context=None):
     owner = db.get(User, problem.owner_id)
     placement = db.get(Placement, (user.id, problem.id))
     doc = working.document if working and editing(access) else problem.document
-    return {"id": problem.id, "slug": problem.slug, "name": doc["info"]["name"], "owner": owner.handle,
+    return {"id": problem.id, "slug": problem.slug, "name": doc["info"]["name"], "owner": owner.public_handle,
             "owner_name": owner.display_name, "role": access.role, "reviewer": access.reviewer,
             "translator": access.translator, "permissions": sorted(grants(access)),
             "direct_permissions": sorted(grants(direct.get(problem.id))),

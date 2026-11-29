@@ -5,6 +5,7 @@ from pydantic import Field, field_validator, model_validator
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from .auth import current_user
+from .config import get_settings
 from .db import Folder, SharedWorkspace, WorkspaceMember, WorkspaceInvitation, User, now, uid, session_dependency
 from .domain import fail
 from .folder_access import workspace_role, workspace_access, workspace_permissions
@@ -12,6 +13,7 @@ from .permissions import Permission, grants, delegate, stored
 from .folders import FolderValues, lock_user, commit, folder_json
 from .schema import Strict
 from .access_mail import enqueue as enqueue_access_mail
+from . import sso_auth
 
 router = APIRouter(prefix="/api/shared-folders", tags=["shared-folders"])
 Role = Literal["ADMIN", "EDITOR", "REVIEWER", "TRANSLATOR", "VIEWER"]
@@ -106,7 +108,7 @@ def members(workspace_id: str, user: User = Depends(current_user), db: Session =
     allowed = grants(actor, folder=True)
     return {"role": role, "permissions": sorted(allowed), "members": [{"user_id": ident, "role": grant,
         "permissions": sorted(grants(row or "OWNER", folder=True)),
-        "display_name": db.get(User, ident).display_name, "handle": db.get(User, ident).handle} for ident, grant, row in rows],
+        "display_name": db.get(User, ident).display_name, "handle": db.get(User, ident).public_handle} for ident, grant, row in rows],
         "invitations": [{"id": r.id, "email": r.email, "role": r.role, "permissions": sorted(grants(r, folder=True)), "expires_at": r.expires_at}
             for r in db.scalars(select(WorkspaceInvitation).where(WorkspaceInvitation.workspace_id == workspace_id,
             WorkspaceInvitation.status == "pending", WorkspaceInvitation.expires_at > now()))] if "manage_access" in allowed else []}
@@ -140,9 +142,12 @@ class Invite(Strict):
         if re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             return value.lower()
         handle = value.removeprefix("@")
-        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{2,39}", handle):
-            raise ValueError("이메일 또는 @editor-아이디를 입력하세요.")
-        return handle
+        use_sso = get_settings().auth_mode == "sso"
+        pattern = sso_auth.HANDLE_PATTERN if use_sso else r"[a-zA-Z][a-zA-Z0-9_-]{2,39}"
+        candidate = handle.lower() if use_sso else handle
+        if not re.fullmatch(pattern, candidate):
+            raise ValueError("이메일 또는 @아이디를 입력하세요.")
+        return candidate
 
     @model_validator(mode="after")
     def one_recipient(self):
@@ -153,11 +158,20 @@ class Invite(Strict):
 
 @router.post("/{workspace_id}/invitations", status_code=201)
 def invite(workspace_id: str, values: Invite, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
+    recipient = values.email if values.email is not None else values.login
+    resolve_handle = "@" not in recipient and get_settings().auth_mode == "sso"
+    if resolve_handle:
+        space_access(db, user, workspace_id, admin=True)
+        identity = sso_auth.find_account(recipient)
+        if not identity:
+            fail("user_not_found", "해당 아이디를 찾을 수 없습니다. @아이디를 확인하거나 이메일로 초대하세요.", 404)
     space_access(db, user, workspace_id, admin=True, lock=True)
     requested = set(values.permissions) if values.permissions is not None else grants(values, folder=True)
     delegate(workspace_access(db, workspace_id, user.id), requested, folder=True)
-    recipient = values.email if values.email is not None else values.login
-    if "@" in recipient:
+    if resolve_handle:
+        target = sso_auth.local_member(db, identity)
+        email = identity["email"].lower()
+    elif "@" in recipient:
         email = recipient
         target = db.scalar(select(User).where(func.lower(User.email) == email))
     else:

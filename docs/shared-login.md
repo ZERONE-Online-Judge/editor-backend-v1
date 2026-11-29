@@ -1,5 +1,32 @@
 # ZOJ 공통 계정과 로그인
 
+## 독립 ZOJ SSO 연결
+
+`EDITOR_AUTH_MODE=sso`를 선택하면 Editor의 인증과 공통 아이디·표시
+이름을 독립 ZOJ SSO에서 관리합니다. 로그인 및 계정 설정은 SSO에서
+진행하며 가입한 계정으로 기존 Editor 프로젝트와 폴더를 사용합니다.
+공통 아이디가 아직 없으면 이메일로 협업 권한을 추가할 수 있습니다.
+
+- `EDITOR_SSO_PUBLIC_ORIGIN`에는 브라우저용 SSO origin을 설정합니다.
+  `EDITOR_SSO_API_URL`에는 `/api`로 끝나는 서버용 SSO 주소를 설정합니다.
+- SSO에 `editor` 클라이언트와 Editor의 공개 origin을 등록합니다.
+  `EDITOR_SSO_CLIENT_SECRET`은 Editor와 SSO의 해당 클라이언트에만 설정합니다.
+  비공개 CA를 사용하는 경우 `EDITOR_SSO_CA_FILE`을 설정합니다.
+- 운영에서는 브라우저와 서버 연결에 HTTPS를 사용합니다. SSO에서
+  `zoj_identity` 쿠키 도메인을 `.zoj.kr`로 설정하고 Editor의
+  `EDITOR_SSO_COOKIE_DOMAIN`도 맞춥니다. 로컬에서는 양쪽을 같은
+  호스트의 서로 다른 포트에서 실행하면 host-only 쿠키를 사용할 수 있습니다.
+- 공통 계정 데이터를 먼저 이전하고, Editor DB에 `alembic upgrade head`를
+  실행합니다. 기존 계정 UUID를 우선 연결하며 미연결 계정은 인증된 이메일로
+  연결합니다. Editor 내부 사용자 ID를 보존하여 문제와 접근 권한을 유지합니다.
+  기존에 다른 공통 계정과 연결된 행은 관리자가 확인해야 합니다.
+- 새 인증 모드 적용 후 한 번 다시 로그인합니다. 운영 전
+  `python -m app.auth_preflight`로 SSO 서비스 인증과 TLS 연결을 확인합니다.
+  `EDITOR_AUTH_API_URL`과 `EDITOR_AUTH_BRIDGE_SECRET`도 유지하면 기존
+  협업 알림 메일 릴레이를 계속 사용할 수 있습니다.
+
+## 기존 ZOJ 인증 연결
+
 `zoj.kr`와 `editor.zoj.kr`는 같은 이메일을 같은 중앙 계정 UUID로 취급합니다.
 비밀번호와 로그인 연결은 ZOJ DB가 관리합니다. Editor는 문제·폴더·프로젝트
 권한을 별도 DB에 저장하고, 기존 이메일 프로필을 중앙 UUID에 연결합니다.

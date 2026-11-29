@@ -164,7 +164,7 @@ def call(request, action, values=None):
         )
 
 
-def sync_user(db, identity):
+def linked_user(db, identity):
     email, account_id = identity["email"].lower(), identity["account_id"]
     user = db.scalar(select(User).where(User.central_account_id == account_id))
     if not user:
@@ -175,26 +175,36 @@ def sync_user(db, identity):
                 "계정 연결 상태를 관리자에게 확인해 주세요.",
                 409,
             )
+    return user
+
+
+def sync_user(db, identity, *, include_handle=False):
+    email, account_id = identity["email"].lower(), identity["account_id"]
+    display_name = identity["display_name"] if include_handle else identity["display_name"][:80]
+    user = linked_user(db, identity)
     changed = False
     if not user:
         user = User(
             email=email,
             central_account_id=account_id,
             handle="editor-" + uuid4().hex[:10],
-            display_name=identity["display_name"][:80],
+            display_name=display_name,
         )
         db.add(user)
         changed = True
     if (
         user.central_account_id != account_id
         or user.email != email
-        or user.display_name != identity["display_name"][:80]
+        or user.display_name != display_name
     ):
         user.central_account_id, user.email, user.display_name = (
             account_id,
             email,
-            identity["display_name"][:80],
+            display_name,
         )
+        changed = True
+    if include_handle and user.sso_handle != identity["handle"]:
+        user.sso_handle = identity["handle"]
         changed = True
     if changed:
         try:
@@ -207,7 +217,7 @@ def sync_user(db, identity):
                     User.central_account_id == account_id, User.email == email
                 )
             )
-            if not user:
+            if not user or (include_handle and user.sso_handle != identity["handle"]):
                 fail(
                     "account_link_conflict",
                     "계정 연결 상태를 관리자에게 확인해 주세요.",

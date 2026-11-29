@@ -20,11 +20,10 @@ def send(email, code, purpose):
 
 def send_access(email, payload):
     settings = get_settings()
-    if settings.auth_mode != 'zoj':
+    if settings.auth_mode == 'local' or not settings.auth_bridge_secret:
         logging.getLogger('editor.access_mail').info('Local access notification %s', payload['event_id'])
         return 'console'
-    # Shared login already provisions this private TLS route and key. A separate
-    # HMAC purpose prevents notification signatures being used as login calls.
+    # Access notifications use the existing fixed-purpose ZOJ relay.
     result = post(email, '/api/editor/mail/access', payload, url=settings.auth_api_url,
         key=settings.auth_bridge_secret, ca_file=settings.auth_ca_file,
         purpose='zoj-editor-access-mail-v1')

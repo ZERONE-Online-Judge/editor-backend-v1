@@ -424,7 +424,7 @@ def list_jobs(problem_id: str, user: User = Depends(current_user), db: Session =
     query = select(Job, JobApplication, User, JobDiscard).join(User, User.id == Job.user_id).outerjoin(JobApplication,
         (JobApplication.job_id == Job.id) & (JobApplication.user_id == user.id))
     query = query.outerjoin(JobDiscard, (JobDiscard.job_id == Job.id) & (JobDiscard.user_id == user.id))
-    query = query.options(load_only(User.id, User.display_name, User.handle))
+    query = query.options(load_only(User.id, User.display_name, User.handle, User.sso_handle))
     query = query.options(load_only(Job.id, Job.problem_id, Job.user_id, Job.kind, Job.status, Job.document_hash, Job.workspace_version,
             Job.revision, Job.options, Job.created_at, Job.started_at, Job.finished_at, Job.result))
     query = query.where(Job.problem_id == problem_id)

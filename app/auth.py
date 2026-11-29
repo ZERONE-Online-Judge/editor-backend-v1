@@ -44,7 +44,11 @@ def current_user(request: Request):
     # Authentication must return its connection before the endpoint waits for
     # request data, a file response, or another shared worker-pool operation.
     with SessionLocal() as db:
-        if get_settings().auth_mode == "zoj":
+        mode = get_settings().auth_mode
+        if mode == "sso":
+            from .sso_auth import current_user as shared_user
+            user = shared_user(request, db)
+        elif mode == "zoj":
             from .shared_auth import current_user as shared_user
             user = shared_user(request, db)
         else:
@@ -60,12 +64,12 @@ def current_user(request: Request):
 
 
 def user_json(user):
-    return {"id": user.id, "account_id":user.central_account_id,"email": user.email, "handle": user.handle, "display_name": user.display_name,
-            "is_service_master": get_settings().auth_mode == "zoj" and getattr(user, "is_service_master", False) is True}
+    return {"id": user.id, "account_id":user.central_account_id,"email": user.email, "handle": user.public_handle, "display_name": user.display_name,
+            "is_service_master": get_settings().auth_mode != "local" and getattr(user, "is_service_master", False) is True}
 
 
 def require_service_master(user: User = Depends(current_user)):
-    if get_settings().auth_mode != "zoj" or getattr(user, "is_service_master", False) is not True:
+    if get_settings().auth_mode == "local" or getattr(user, "is_service_master", False) is not True:
         fail("service_master_required", "서비스 마스터만 제작 현황을 확인할 수 있습니다.", 403)
     return user
 
@@ -199,14 +203,30 @@ def me(user: User = Depends(current_user)):
 
 @router.get('/session-events')
 async def watch_shared_session(request:Request):
-    from .shared_auth import call,session_events
-    await run_in_threadpool(call,request,'me')
-    return StreamingResponse(session_events(request),media_type='text/event-stream',headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
+    if get_settings().auth_mode == "sso":
+        from .sso_auth import session, session_events
+        active = await run_in_threadpool(session, request)
+        events = session_events(request, active["session_id"])
+    else:
+        from .shared_auth import call, session_events
+        await run_in_threadpool(call, request, 'me')
+        events = session_events(request)
+    return StreamingResponse(events,media_type='text/event-stream',headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
 
 
 @router.post("/logout")
 def logout(request: Request, response: Response, db: Session = Depends(session_dependency)):
     check_browser_request(request)
+    if get_settings().auth_mode == "sso":
+        from .sso_auth import call, clear_cookie, session_token
+        if token := session_token(request):
+            try:
+                call("logout", {"session_token": token})
+            except HTTPException as error:
+                if error.status_code != 401:
+                    raise
+        clear_cookie(response)
+        return {"ok": True}
     if get_settings().auth_mode=='zoj':
         from .shared_auth import COOKIE as SSO_COOKIE,call,clear_cookie
         if request.cookies.get(SSO_COOKIE):
@@ -231,6 +251,14 @@ class Profile(Strict):
 
 @router.patch("/profile")
 def update_profile(values: Profile,request: Request,user: User = Depends(current_user), db: Session = Depends(session_dependency)):
+    if get_settings().auth_mode == "sso":
+        from .sso_auth import call, identity, session_token
+        from .shared_auth import sync_user
+        result = identity(call("profile", {"session_token": session_token(request),
+                          "display_name": values.display_name, "handle": values.handle.lower()}))
+        if result["account_id"] != user.central_account_id:
+            fail("authentication_required", "계정을 다시 확인해 주세요.", 401)
+        return user_json(sync_user(db, result, include_handle=True))
     if db.scalar(select(User).where(User.handle == values.handle, User.id != user.id)):
         fail("handle_taken", "이미 사용 중인 아이디입니다.")
     if get_settings().auth_mode=='zoj':

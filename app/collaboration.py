@@ -1,9 +1,10 @@
 from fastapi import APIRouter, Depends
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from .auth import current_user
+from .config import get_settings
 from .db import Access, Collection, Issue, Problem, User, now, session_dependency
 from .domain import authorize, fail
 from .folder_access import effective_access, can_manage_access
@@ -12,6 +13,7 @@ from .permissions import Permission, PROBLEM, grants, has, delegate, stored, pro
 from .schema import Strict
 from .access_mail import enqueue as enqueue_access_mail
 from .folders import lock_user
+from . import sso_auth
 
 router = APIRouter(prefix="/api", tags=["collaboration"])
 
@@ -20,11 +22,12 @@ router = APIRouter(prefix="/api", tags=["collaboration"])
 def accesses(problem_id: str, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
     authorize(db, problem_id, user, permission="manage_access")
     rows = db.scalars(select(Access).where(Access.problem_id == problem_id)).all()
-    return [{"user_id": a.user_id, "handle": db.get(User, a.user_id).handle, "display_name": db.get(User, a.user_id).display_name, "role": a.role, "reviewer": a.reviewer, "translator": a.translator, "permissions": sorted(grants(a))} for a in rows]
+    return [{"user_id": a.user_id, "handle": db.get(User, a.user_id).public_handle, "display_name": db.get(User, a.user_id).display_name, "role": a.role, "reviewer": a.reviewer, "translator": a.translator, "permissions": sorted(grants(a))} for a in rows]
 
 
 class SetAccess(Strict):
-    login: str = Field(min_length=1, max_length=254)
+    login: str | None = Field(default=None, min_length=1, max_length=254)
+    user_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     role: Literal["READ", "WRITE", "NONE"] = "READ"
     permissions: list[Permission] | None = Field(default=None, max_length=16)
     reviewer: bool = False
@@ -33,20 +36,38 @@ class SetAccess(Strict):
     @field_validator("login")
     @classmethod
     def account_identifier(cls, value):
+        if value is None:
+            return value
         value = value.strip().removeprefix("@")
         if not value:
-            raise ValueError("이메일 또는 Editor 아이디를 입력하세요.")
+            raise ValueError("이메일 또는 아이디를 입력하세요.")
         return value
+
+    @model_validator(mode="after")
+    def one_target(self):
+        if (self.login is None) == (self.user_id is None):
+            raise ValueError("공유할 계정을 하나 선택하세요.")
+        return self
 
 
 @router.put("/problems/{problem_id}/accesses")
 def set_access(problem_id: str, values: SetAccess, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
     problem, actor = authorize(db, problem_id, user, permission="manage_access")
+    resolve_sso = values.login is not None and get_settings().auth_mode == "sso"
+    if resolve_sso and not can_manage_access(db, problem, user):
+        fail("workspace_access_managed", "공유 폴더의 구성원 권한은 폴더 관리자에게 요청하세요. 문제별 직접 공유는 문제 소유자만 변경할 수 있습니다.", 403)
+    identity = sso_auth.find_account(values.login) if resolve_sso else None
     lock_user(db, db.get(User, problem.owner_id))
     problem, actor = authorize(db, problem_id, user, permission="manage_access")
     if not can_manage_access(db, problem, user):
         fail("workspace_access_managed", "공유 폴더의 구성원 권한은 폴더 관리자에게 요청하세요. 문제별 직접 공유는 문제 소유자만 변경할 수 있습니다.", 403)
-    target = db.scalar(select(User).where((User.handle == values.login) | (User.email == values.login.lower())))
+    if values.user_id is not None:
+        existing = db.get(Access, (problem_id, values.user_id))
+        target = db.get(User, values.user_id) if existing else None
+    elif resolve_sso:
+        target = sso_auth.local_member(db, identity)
+    else:
+        target = db.scalar(select(User).where((User.handle == values.login) | (User.email == values.login.lower())))
     if not target:
         fail("user_not_found", "Editor에 먼저 로그인한 사용자의 이메일 또는 아이디를 입력하세요.", 404)
     if target.id == problem.owner_id:
@@ -87,7 +108,7 @@ def issues(problem_id: str, user: User = Depends(current_user), db: Session = De
 def issue_json(db, row):
     return {"id": row.id, "title": row.title, "content": row.content, "kind": row.kind, "status": row.status,
             "author": db.get(User, row.author_id).display_name,
-            "assignee": db.get(User, row.assignee_id).handle if row.assignee_id else "", "comments": row.comments,
+            "assignee": db.get(User, row.assignee_id).public_handle if row.assignee_id else "", "comments": row.comments,
             "created_at": row.created_at, "updated_at": row.updated_at}
 
 
@@ -100,7 +121,10 @@ def issue_permission(db, problem_id, user):
 def assignee(db, problem_id, handle):
     if not handle:
         return None
-    target = db.scalar(select(User).where(User.handle == handle))
+    if get_settings().auth_mode == "sso":
+        target = sso_auth.local_member(db, sso_auth.find_account(handle))
+    else:
+        target = db.scalar(select(User).where(User.handle == handle))
     member = effective_access(db, problem_id, target.id) if target else None
     if not member or not has(member, "issues"):
         fail("invalid_assignee", "이슈 처리 권한이 있는 담당자를 선택하세요.")

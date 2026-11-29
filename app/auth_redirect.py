@@ -1,4 +1,4 @@
-"""Keep WebAuthn ceremonies on the canonical ZOJ origin and reuse its SSO cookie."""
+"""Route browser login and security settings to their account authority."""
 import re
 from typing import Literal
 from urllib.parse import urlsplit, unquote, urlencode
@@ -31,8 +31,14 @@ def safe_editor_path(value):
 
 
 def require_central_login():
-    if get_settings().auth_mode == 'zoj':
+    if get_settings().auth_mode != 'local':
         fail('central_login_required', 'ZOJ 공통 로그인에서 패스키·이메일·비밀번호로 인증해 주세요.', 409, login_url='/api/auth/redirect')
+
+
+def require_account_portal():
+    if get_settings().auth_mode == "sso":
+        fail("central_account_required", "ZOJ SSO에서 계정 정보를 변경해 주세요.", 409,
+             account_url="/api/auth/security?section=profile")
 
 
 @router.get('/config')
@@ -42,14 +48,24 @@ def config():
 
 @router.get('/redirect')
 def login_redirect(next: str = '/problems'):
-    if get_settings().auth_mode != 'zoj':
+    settings = get_settings()
+    if settings.auth_mode == "sso":
+        params = urlencode({"client": "editor", "next": safe_editor_path(next)})
+        return RedirectResponse(settings.sso_public_origin.rstrip("/") + "/login?" + params, status_code=302)
+    if settings.auth_mode != 'zoj':
         return RedirectResponse('/login', status_code=302)
     destination = '/editor/return?' + urlencode({'next': safe_editor_path(next)})
     return RedirectResponse(get_settings().zoj_public_origin.rstrip('/') + '/login?' + urlencode({'moveTo': destination}), status_code=302)
 
 
 @router.get('/security')
-def security_redirect(section: Literal['passkeys', 'password'] = 'passkeys', next: str = '/problems'):
-    if get_settings().auth_mode != 'zoj':
+def security_redirect(section: Literal['passkeys', 'password', 'profile'] = 'passkeys', next: str = '/problems'):
+    settings = get_settings()
+    if settings.auth_mode == "sso":
+        params = {"client": "editor", "next": safe_editor_path(next)}
+        if section != "profile":
+            params["section"] = section
+        return RedirectResponse(settings.sso_public_origin.rstrip("/") + "/account?" + urlencode(params), status_code=302)
+    if settings.auth_mode != 'zoj' or section == 'profile':
         fail('shared_auth_not_configured', 'ZOJ 공통 인증이 필요합니다.', 503)
     return RedirectResponse(get_settings().zoj_public_origin.rstrip('/') + '/editor/account?' + urlencode({'section': section, 'next': safe_editor_path(next)}), status_code=302)
