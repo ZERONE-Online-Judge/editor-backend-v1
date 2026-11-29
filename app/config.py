@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     max_upload_bytes: int = Field(default=MAX_FILE_BYTES, ge=1, le=MAX_FILE_BYTES)
     max_archive_bytes: int = Field(default=2 * 1024 * 1024 * 1024, ge=1)
     folder_export_max_archive_bytes: int = Field(default=8 * 1024 ** 3, ge=1)
+    core_judge_api_url: str = ""
+    core_judge_token: SecretStr | None = None
     zoj_api_url: str = ""
     zoj_public_origin: str = "https://zoj.kr"
     zoj_bridge_secret: SecretStr | None = None
@@ -75,7 +77,7 @@ class Settings(BaseSettings):
             raise ValueError("EDITOR_AUTH_MODE must be local, zoj or sso")
         if not 1 <= self.judge_concurrency <= 6:
             raise ValueError("EDITOR_JUDGE_CONCURRENCY must be 1 to 6")
-        if self.judge_backend == "zoj" and not self.zoj_api_url:
+        if self.judge_backend == "zoj" and not (self.zoj_api_url or self.core_judge_api_url):
             raise ValueError("ZOJ judging requires EDITOR_ZOJ_API_URL")
         if self.auth_mode == "zoj":
             target = urlsplit(self.auth_api_url)
@@ -106,6 +108,14 @@ class Settings(BaseSettings):
                 raise ValueError("Set EDITOR_MAIL_RELAY_SECRET of at least 32 characters")
             if self.env == "production" and mail_target.scheme != "https":
                 raise ValueError("Production mail transport requires HTTPS")
+        if self.core_judge_api_url or self.core_judge_token:
+            core_target = urlsplit(self.core_judge_api_url)
+            if not _http_endpoint(core_target) or core_target.path.rstrip("/") != "/api":
+                raise ValueError("Set EDITOR_CORE_JUDGE_API_URL ending in /api")
+            if not self.core_judge_token or len(self.core_judge_token.get_secret_value()) < 32:
+                raise ValueError("Set a separate EDITOR_CORE_JUDGE_TOKEN of at least 32 characters")
+            if self.env == "production" and core_target.scheme != "https":
+                raise ValueError("Production Core Judge transport requires HTTPS")
         if self.zoj_api_url:
             target = urlsplit(self.zoj_api_url)
             if target.scheme not in {"http", "https"} or not target.hostname or target.username or target.password or target.query or target.fragment or target.path.rstrip("/") != "/api":
@@ -120,8 +130,8 @@ class Settings(BaseSettings):
         if self.env == "production":
             if self.execution_transport != "agent":
                 raise ValueError("Production Editor executes tools only on authorized judge agents")
-            if not self.zoj_api_url:
-                raise ValueError("Production agent transport requires EDITOR_ZOJ_API_URL")
+            if not (self.zoj_api_url or self.core_judge_api_url):
+                raise ValueError("Production agent transport requires a judge API URL")
             if not self.public_origin.startswith("https://"):
                 raise ValueError("Production requires HTTPS")
             if self.auth_mode not in {"zoj", "sso"}:

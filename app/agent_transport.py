@@ -2,8 +2,10 @@
 import hashlib
 import json
 import threading
+import time
 from types import SimpleNamespace
 from uuid import uuid4
+from . import core_judge
 from .execution_protocol import FORMAT, pack, validate_result
 from .sandbox import SandboxError
 from .zoj import remote
@@ -27,16 +29,25 @@ class AgentTransport:
         path.write_bytes(content)
         digest = hashlib.sha256(content).hexdigest()
         task_id, done, attempted = None, False, False
+        common = core_judge.enabled()
         try:
             sandbox.check_cancelled()
             attempted = True
-            task = request_with_retry(remote, "POST", "/api/editor/judge/tasks", self.user, path, digest,
-                                      check=sandbox.check_cancelled)
+            if common:
+                task = request_with_retry(core_judge.task_submit, path, digest, value["operation_id"], runtime,
+                                          value["job_kind"], check=sandbox.check_cancelled)
+            else:
+                task = request_with_retry(remote, "POST", "/api/editor/judge/tasks", self.user, path, digest,
+                                          check=sandbox.check_cancelled)
             task_id = task["id"]
-            while task["status"] in {"uploading", "waiting", "running"}:
+            while task["status"] in {"uploading", "waiting", "running", "preparing", "judging"}:
                 sandbox.check_cancelled()
-                task = request_with_retry(remote, "GET", "/api/editor/judge/tasks/" + task_id + "?wait_seconds=2",
-                                          self.user, timeout=15, check=sandbox.check_cancelled)
+                if common:
+                    time.sleep(0.5)
+                    task = request_with_retry(core_judge.job, task_id, check=sandbox.check_cancelled)
+                else:
+                    task = request_with_retry(remote, "GET", "/api/editor/judge/tasks/" + task_id + "?wait_seconds=2",
+                                              self.user, timeout=15, check=sandbox.check_cancelled)
             sandbox.check_cancelled()
             if task["status"] != "completed" or not isinstance(task.get("result"), dict):
                 raise SandboxError(task.get("error") or "채점 에이전트가 실행을 완료하지 못했습니다.")
@@ -54,7 +65,10 @@ class AgentTransport:
             path.unlink(missing_ok=True)
             if attempted and not done:
                 try:
-                    endpoint = "/api/editor/judge/tasks/" + task_id if task_id else "/api/editor/judge/task-operations/" + value["operation_id"]
-                    remote("DELETE", endpoint, self.user, timeout=15)
+                    if common:
+                        core_judge.cancel(task_id or value["operation_id"])
+                    else:
+                        endpoint = "/api/editor/judge/tasks/" + task_id if task_id else "/api/editor/judge/task-operations/" + value["operation_id"]
+                        remote("DELETE", endpoint, self.user, timeout=15)
                 except Exception:
                     pass

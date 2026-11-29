@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException
+from . import core_judge
 from .auth import current_user
 from .config import get_settings
 from .domain import case_order, expanded_tests
@@ -37,6 +38,15 @@ ACTIVE = {"uploading", "waiting", "preparing", "judging"}
 
 
 def capabilities(user):
+    if core_judge.enabled():
+        runtime = core_judge.request("GET", "/capabilities", timeout=15)
+        return {
+            **runtime, "backend": "zoj", "execution": runtime,
+            "full_suite_protocol": "editor-judge-full-v1",
+            "subtask_protocol": "zoj-judge-subtasks-v1",
+            "reference_output_protocol": "editor-reference-output-v1",
+            "languages": list(LANGUAGES.values()), "standard_io_only": True,
+        }
     result = remote("GET", "/api/editor/judge/capabilities", user, timeout=15)
     if result.get("backend") != "zoj" or not isinstance(result.get("runtime_revision"), str):
         fail("judge_protocol_invalid", "ZOJ 채점 연결의 응답 형식이 올바르지 않습니다.", 502)
@@ -46,12 +56,12 @@ def capabilities(user):
 @router.get("/execution-environment")
 def environment(user: User = Depends(current_user), db: Session = Depends(session_dependency)):
     settings = get_settings()
-    result = {"default_backend": "zoj", "zoj_configured": bool(settings.zoj_api_url), "zoj": None, "execution_transport": settings.execution_transport}
+    result = {"default_backend": "zoj", "zoj_configured": bool(settings.zoj_api_url or core_judge.enabled()), "zoj": None, "execution_transport": settings.execution_transport}
     result["limits"] = public_limits(settings)
     counts = dict(db.execute(select(Job.status, func.count()).where(Job.status.in_(["running", "queued"])).group_by(Job.status)).all())
     result["capacity"] = {"running_jobs": counts.get("running", 0), "queued_jobs": counts.get("queued", 0)}
     result["updated_at"] = now()
-    if settings.zoj_api_url:
+    if settings.zoj_api_url or core_judge.enabled():
         try:
             result["zoj"] = capabilities(user)
         except HTTPException as error:
@@ -232,7 +242,10 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
     try:
         check()
         attempted = True
-        run = request("POST", endpoint, path, digest)
+        if core_judge.enabled():
+            run = request_with_retry(core_judge.snapshot_submit, path, check=check)
+        else:
+            run = request("POST", endpoint, path, digest)
         run_id = run["id"]
         last_progress = None
         while run["status"] in ACTIVE:
@@ -245,7 +258,10 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
             if getattr(pipeline, "verification", None):
                 pipeline.verification.batch(name, set_name, observed_cases(pipeline, user, set_name, tests, run))
             time.sleep(1)
-            run = request("GET", "/api/editor/judge/runs/" + run_id, timeout=15)
+            if core_judge.enabled():
+                run = core_judge.verification_run(request_with_retry(core_judge.job, run_id, check=check))
+            else:
+                run = request("GET", "/api/editor/judge/runs/" + run_id, timeout=15)
         pipeline.sandbox.check_cancelled()
         if run["status"] not in VERDICTS or not run.get("result"):
             raise SandboxError("ZOJ 채점기가 최종 판정을 반환하지 않았습니다.")
@@ -260,7 +276,10 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
         if attempted and not done:
             try:
                 endpoint = "/api/editor/judge/runs/" + run_id if run_id else "/api/editor/judge/run-operations/" + path.stem
-                remote("DELETE", endpoint, user, timeout=15)
+                if core_judge.enabled():
+                    core_judge.cancel(run_id or path.name.split(".", 1)[0])
+                else:
+                    remote("DELETE", endpoint, user, timeout=15)
             except Exception:
                 pass
 
@@ -272,7 +291,8 @@ def observed_cases(pipeline, user, set_name, tests, run):
     cache = getattr(pipeline, "judge_outputs", None)
     if cache is None:
         cache = pipeline.judge_outputs = {}
-    for record in (run.get("result") or {}).get("testcase_results", []):
+    evidence = (run.get("result") or {}).get("testcase_results") or run.get("testcase_results") or []
+    for record in evidence:
         index = record["index"]
         if index not in lookup or index in seen or record["final_status"] not in VERDICTS:
             raise SandboxError("ZOJ 채점기의 개별 테스트 결과가 요청 범위와 다릅니다.")
@@ -284,8 +304,11 @@ def observed_cases(pipeline, user, set_name, tests, run):
             key = (run["id"], index, record["output_sha256"])
             if key not in cache:
                 try:
-                    output = remote("GET", f"/api/editor/judge/runs/{run['id']}/testcases/{index}/output", user, timeout=15)
-                    content = base64.b64decode(output["base64"], validate=True)
+                    if core_judge.enabled():
+                        content = base64.b64decode(record["output_base64"], validate=True)
+                    else:
+                        output = remote("GET", f"/api/editor/judge/runs/{run['id']}/testcases/{index}/output", user, timeout=15)
+                        content = base64.b64decode(output["base64"], validate=True)
                     if len(content) != record["output_size"] or hashlib.sha256(content).hexdigest() != record["output_sha256"]:
                         raise ValueError("Output checksum mismatch")
                     cache[key] = pipeline.blob(content)
