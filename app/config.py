@@ -78,7 +78,7 @@ class Settings(BaseSettings):
         if not 1 <= self.judge_concurrency <= 6:
             raise ValueError("EDITOR_JUDGE_CONCURRENCY must be 1 to 6")
         if self.judge_backend == "zoj" and not (self.zoj_api_url or self.core_judge_api_url):
-            raise ValueError("ZOJ judging requires EDITOR_ZOJ_API_URL")
+            raise ValueError("ZOJ judging requires EDITOR_CORE_JUDGE_API_URL or EDITOR_ZOJ_API_URL")
         if self.auth_mode == "zoj":
             target = urlsplit(self.auth_api_url)
             if target.scheme not in {"http","https"} or not target.hostname or target.username or target.password or target.query or target.fragment or target.path.rstrip('/') != '/api':

@@ -41,6 +41,12 @@ Docker·Compose·전용 `editor-runner` 계정과 서비스를 설치합니다. 
 새 버전의 상태 확인과 트래픽 전환 중에도 계속 실행합니다. ZOJ 인증 API를
 먼저 배포해야 합니다.
 
+통합 관리자에서 Editor 통계와 작업 내역을 조회하려면 `EDITOR_CORE_ADMIN_TOKEN`을
+Admin의 Editor 전용 키와 일치시킵니다. 공통 Judge로 옮길 때는 기존 실행과
+결과 반영을 마무리하고 `EDITOR_CORE_JUDGE_API_URL`과 `EDITOR_CORE_JUDGE_TOKEN`을
+설정합니다. API 주소는 HTTPS의 `/api`까지 포함합니다. 기존 로그인 방식과
+대회 문제 전달에 쓰는 `EDITOR_ZOJ_API_URL`은 각각 별도로 관리합니다.
+
 ## Blue/green 배포와 복구
 
 양쪽 저장소의 배포와 정기 백업은 같은
