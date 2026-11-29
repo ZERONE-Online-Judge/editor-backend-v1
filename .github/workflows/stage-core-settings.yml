@@ -11,6 +11,7 @@ on:
           - stage
           - prepare-sso
           - prepare-legacy
+          - preflight-judge
           - stage-judge
           - prepare-legacy-judge
           - verify-judge
@@ -54,8 +55,9 @@ jobs:
           config=/srv/zoj-editor/config
           flock -w 600 "$config/deploy.lock" python3 deploy/core_settings.py "$CORE_SETTINGS_ACTION" "$config/editor.env"
       - name: Check Core Judge from the Editor API and stage private settings
-        if: inputs.action == 'stage-judge'
+        if: inputs.action == 'preflight-judge' || inputs.action == 'stage-judge'
         env:
+          CORE_SETTINGS_ACTION: ${{ inputs.action }}
           EDITOR_CORE_JUDGE_API_URL: ${{ vars.EDITOR_CORE_JUDGE_API_URL }}
           EDITOR_CORE_JUDGE_CA_PEM: ${{ vars.EDITOR_CORE_JUDGE_CA_PEM }}
           EDITOR_CORE_JUDGE_TOKEN: ${{ secrets.EDITOR_CORE_JUDGE_TOKEN }}
@@ -79,8 +81,11 @@ jobs:
           docker run --rm --pull never --network zoj-editor_default \
             --env EDITOR_AUTH_MODE=local --env EDITOR_CORE_JUDGE_API_URL \
             --env EDITOR_CORE_JUDGE_TOKEN --env EDITOR_CORE_JUDGE_CA_FILE=/certs/core-judge-ca.crt \
+            --env EDITOR_DATA_DIR=/tmp/editor-core-check --env EDITOR_WORK_DIR=/tmp/editor-core-check/work \
+            --env EDITOR_DATABASE_URL=sqlite:////tmp/editor-core-check/editor.db \
             --mount "type=bind,src=$certificate,dst=/certs/core-judge-ca.crt,readonly" \
             --entrypoint python "$image" -m app.execution_preflight
+          if [[ "$CORE_SETTINGS_ACTION" == preflight-judge ]]; then exit 0; fi
           docker run --rm --pull never --network none --user 0 \
             --mount "type=bind,src=$certificate,dst=/public-ca,readonly" \
             --mount "type=bind,src=$root/certs,dst=/certs" --entrypoint sh "$image" -ec '

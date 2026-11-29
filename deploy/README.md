@@ -85,9 +85,9 @@ Editor 백엔드 저장소의 GitHub `production` 환경에 `EDITOR_SSO_CLIENT_S
 2. GitHub `production` 환경에 Editor 전용 `EDITOR_CORE_JUDGE_TOKEN`을 Secret으로,
    사설 HTTPS API 주소 `EDITOR_CORE_JUDGE_API_URL`과 공개 CA 인증서 PEM 전체
    `EDITOR_CORE_JUDGE_CA_PEM`을 Variables로 등록합니다.
-3. **Stage Editor Core settings**의 `stage-judge`를 실행합니다. 배포 잠금 아래
-   현재 API 이미지와 Editor의 Docker 네트워크에서 TLS와 에이전트를 확인한 뒤
-   다음 배포용 환경과 읽기 전용 마운트용 CA를 준비합니다.
+3. **Stage Editor Core settings**의 `preflight-judge`로 현재 API 이미지와
+   Editor의 Docker 네트워크에서 TLS와 에이전트를 확인합니다. `stage-judge`는
+   배포 잠금 아래 같은 점검을 거쳐 다음 배포용 환경과 공개 CA를 준비합니다.
 4. **Editor Backend CI**를 `main`에서 실행합니다. 후보 API의 실행 사전 점검을
    거쳐 기존 워커의 작업이 끝난 뒤 전환합니다. **Stage Editor Core settings**의
    `verify-judge`로 임시 계정과 문제를 만들어 물리 채점과 Core 기록을 확인합니다.
