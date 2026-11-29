@@ -80,4 +80,5 @@ jobs:
       - name: Deploy the tested main commit
         env:
           PAIRED_FRONTEND_SHA: ${{ inputs.frontend_sha }}
+          EDITOR_DEPLOY_PUBLIC_ORIGIN: ${{ vars.EDITOR_DEPLOY_PUBLIC_ORIGIN }}
         run: bash deploy/deploy-main.sh backend "$GITHUB_SHA" "$PAIRED_FRONTEND_SHA"

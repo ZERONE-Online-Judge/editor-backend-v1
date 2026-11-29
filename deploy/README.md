@@ -27,6 +27,11 @@ Docker·Compose·전용 `editor-runner` 계정과 서비스를 설치합니다. 
 각 배포는 해당 저장소의 검증된 SHA만 변경하며 상대 저장소는 마지막 정상
 배포 버전을 유지합니다. 첫 배포만 상대 `main`의 테스트/빌드 성공을 확인합니다.
 
+공통 인증 전환을 준비하는 릴리스는 기존 `EDITOR_AUTH_MODE=zoj`에서도
+동작합니다. Core 인증·메일과 계정 연결을 확인한 뒤에만 운영 설정을
+`EDITOR_AUTH_MODE=sso`로 변경합니다. 서버 설정은 `deploy/.env.example`과
+[공통 로그인](../docs/shared-login.md)을 참고하세요.
+
 로그인과 인증 메일은 ZOJ 공통 인증 API를 사용합니다.
 `EDITOR_AUTH_API_URL`과 별도 `EDITOR_AUTH_BRIDGE_SECRET`을 양쪽 서버에
 설정하세요. 내부 HTTPS 연결은 `EDITOR_AUTH_CA_FILE`로 공개 CA 인증서를
@@ -51,6 +56,10 @@ SHA를 유지합니다. 최신 `main`보다 오래된 이벤트는 건너뜁니�
 - API/화면 후보의 DB·인증·실행 노드·정확한 릴리스 SHA를 확인한 뒤
   `traffic/active.conf`를 원자적으로 교체하고 두 Nginx를 reload합니다.
   공개 HTTPS와 내부 게이트웨이가 모두 후보 SHA를 반환해야 성공합니다.
+- 공개 사이트가 점검 화면을 제공하는 동안에는 양쪽 저장소의 GitHub
+  `production` 환경에 `EDITOR_DEPLOY_PUBLIC_ORIGIN`을 지정해
+  러너에서 접근 가능한 실제 Editor 게이트웨이의 응답을 검증합니다.
+  점검 종료 후 변수를 비우면 공개 HTTPS에서 확인합니다.
 - 트래픽 파일과 게이트웨이 템플릿은 **디렉터리**로 마운트합니다. Git
   checkout이나 원자적 파일 교체 때문에 이전 inode를 계속 읽지 않습니다.
   설정 변경도 스냅샷·재렌더·검사·reload하며 실패하면 원래 파일을 복구합니다.

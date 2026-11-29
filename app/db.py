@@ -23,7 +23,8 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     email: Mapped[str] = mapped_column(String(254), unique=True)
     handle: Mapped[str] = mapped_column(String(40), unique=True)
-    display_name: Mapped[str] = mapped_column(String(120))
+    # SQLite keeps the existing annotation and does not enforce its length.
+    display_name: Mapped[str] = mapped_column(String(120).with_variant(String(80), "sqlite"))
     central_account_id: Mapped[str | None] = mapped_column(String(36),nullable=True,unique=True,index=True)
     sso_handle: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[int] = mapped_column(default=now)
