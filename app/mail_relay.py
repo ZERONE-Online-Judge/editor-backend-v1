@@ -1,4 +1,4 @@
-"""Fixed-purpose email relay; no account tokens or arbitrary mail content."""
+"""Forward Editor mail from its existing notification outbox."""
 import base64
 import hashlib
 import hmac
@@ -20,6 +20,17 @@ def send(email, code, purpose):
 
 def send_access(email, payload):
     settings = get_settings()
+    if settings.auth_mode == 'sso':
+        from .access_mail_content import message
+        from .sso_auth import call
+
+        values = message(email, payload, settings.public_origin)
+        result = call('mail', values)
+        if result.get('delivery_id') != values['delivery_id'] or result.get('status') not in {
+            'queued', 'sending', 'sent', 'failed', 'canceled',
+        }:
+            raise RuntimeError('SSO did not return a delivery receipt')
+        return values['delivery_id']
     if settings.auth_mode == 'local' or not settings.auth_bridge_secret:
         logging.getLogger('editor.access_mail').info('Local access notification %s', payload['event_id'])
         return 'console'

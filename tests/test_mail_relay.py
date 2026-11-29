@@ -35,3 +35,13 @@ def test_relay_configuration_rejects_unfixed_targets_and_production_http():
             Settings(mail_mode='zoj',mail_relay_url=url,mail_relay_secret='x'*32)
     with pytest.raises(ValueError):
         Settings(env='production',mail_mode='zoj',mail_relay_url='http://zoj.kr/api',mail_relay_secret='x'*32)
+
+
+def test_sso_configuration_uses_only_the_shared_service_for_mail():
+    settings = Settings(
+        auth_mode='sso', mail_mode='zoj',
+        sso_api_url='https://sso.zoj.kr/api', sso_client_secret='x' * 32,
+        auth_bridge_secret='old-config-no-longer-used',
+    )
+    assert settings.auth_mode == 'sso'
+    assert not settings.auth_api_url and not settings.mail_relay_url

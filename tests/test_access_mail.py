@@ -1,10 +1,12 @@
 import hashlib
 import hmac
+import json
 from threading import Event, Thread
+from uuid import NAMESPACE_URL, uuid5
 import httpx
 from pydantic import SecretStr
 from sqlalchemy import select
-from app import access_mail, mail_relay
+from app import access_mail, mail_relay, sso_auth
 from app.config import get_settings
 from app.db import AccessMail, SessionLocal, WorkspaceInvitation, now
 from test_shared_folders import shared
@@ -245,3 +247,58 @@ def test_notification_uses_private_auth_transport_without_browser_credentials(mo
         return httpx.Response(200, json={'data':{'queued':True, 'delivery_id':'a'*36}})
     monkeypatch.setattr(mail_relay.httpx, 'Client', lambda **kwargs: real_client(transport=httpx.MockTransport(receive), **kwargs))
     assert mail_relay.send_access('MEMBER@example.com', {'event_id':'a'*32}) == 'a'*36
+
+
+def test_sso_handoff_retries_with_the_same_invitation_receipt(owner, monkeypatch):
+    space = shared(owner)
+    invitation = owner.post(f'/api/shared-folders/{space}/invitations', json={
+        'email': 'Member@example.com', 'permissions': ['execute'],
+    })
+    assert invitation.status_code == 201
+    with SessionLocal() as db:
+        notification = db.scalar(select(AccessMail))
+        notification.resource_name = '<도움말>'
+        notification.actor_name = '운영자 & 검수자'
+        event_id, expires_at = notification.id, notification.expires_at
+        db.commit()
+    delivery_id = str(uuid5(NAMESPACE_URL, 'zoj-editor-access:' + event_id))
+    secret = 'editor-shared-mail-test-key-at-least-32-chars'
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'auth_mode', 'sso')
+    monkeypatch.setattr(settings, 'auth_bridge_secret', None)
+    monkeypatch.setattr(settings, 'sso_api_url', 'https://common.example.com/api')
+    monkeypatch.setattr(settings, 'sso_client_secret', SecretStr(secret))
+    monkeypatch.setattr(settings, 'public_origin', 'https://editor.zoj.kr')
+    calls = []
+
+    def receive(request):
+        assert request.method == 'POST'
+        assert str(request.url) == 'https://common.example.com/api/services/editor/mail'
+        assert request.headers['Authorization'] == f'Bearer {secret}'
+        assert 'cookie' not in request.headers
+        calls.append(json.loads(request.content))
+        if len(calls) == 1:
+            raise httpx.ReadTimeout('response lost after handoff')
+        return httpx.Response(202, json={'data': {'delivery_id': delivery_id, 'status': 'queued'}})
+
+    with httpx.Client(transport=httpx.MockTransport(receive)) as upstream:
+        monkeypatch.setattr(sso_auth, 'client', lambda: upstream)
+        assert access_mail.dispatch_one()
+        with SessionLocal() as db:
+            notification = db.get(AccessMail, event_id)
+            assert notification.status == 'pending'
+            notification.available_at = now()
+            db.commit()
+        assert access_mail.dispatch_one()
+
+    assert calls[0] == calls[1]
+    payload = calls[0]
+    assert payload['recipient'] == 'member@example.com'
+    assert payload['delivery_id'] == delivery_id
+    assert payload['expires_at'] == expires_at
+    assert payload['subject'] == '[ZOJ Editor] 팀 폴더에 초대되었습니다: <도움말>'
+    assert '읽기 · 검증 실행' in payload['body_text']
+    assert 'href="https://editor.zoj.kr/problems"' in payload['body_html']
+    assert '&lt;도움말&gt;' in payload['body_html']
+    assert '운영자 &amp; 검수자' in payload['body_html']
+    assert rows()[0].status == 'queued' and rows()[0].delivery_id == delivery_id

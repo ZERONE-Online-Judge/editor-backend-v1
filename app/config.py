@@ -76,7 +76,7 @@ class Settings(BaseSettings):
             raise ValueError("EDITOR_JUDGE_CONCURRENCY must be 1 to 6")
         if self.judge_backend == "zoj" and not self.zoj_api_url:
             raise ValueError("ZOJ judging requires EDITOR_ZOJ_API_URL")
-        if self.auth_mode == "zoj" or (self.auth_mode == "sso" and self.auth_bridge_secret):
+        if self.auth_mode == "zoj":
             target = urlsplit(self.auth_api_url)
             if target.scheme not in {"http","https"} or not target.hostname or target.username or target.password or target.query or target.fragment or target.path.rstrip('/') != '/api':
                 raise ValueError("Set a fixed EDITOR_AUTH_API_URL ending in /api")
@@ -97,7 +97,7 @@ class Settings(BaseSettings):
                     or self.sso_client_secret in (self.zoj_bridge_secret, self.auth_bridge_secret,
                                                   self.mail_relay_secret)):
                 raise ValueError("Set a separate EDITOR_SSO_CLIENT_SECRET of at least 32 characters")
-        if self.mail_mode == "zoj" and self.auth_mode != "zoj":
+        if self.mail_mode == "zoj" and self.auth_mode == "local":
             mail_target = urlsplit(self.mail_relay_url)
             if mail_target.scheme not in {"http", "https"} or not mail_target.hostname or mail_target.username or mail_target.password or mail_target.query or mail_target.fragment or mail_target.path.rstrip("/") != "/api":
                 raise ValueError("Set a fixed EDITOR_MAIL_RELAY_URL ending in /api")
