@@ -6,6 +6,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from .config import get_settings
 
 
+UNREGISTERED_ACCOUNT_LABEL = "아이디 미등록"
+
+
 def now() -> int:
     return int(datetime.now(timezone.utc).timestamp())
 
@@ -51,6 +54,18 @@ class User(Base):
     def public_display_name(cls):
         if get_settings().auth_mode == "sso":
             return func.coalesce(cls.sso_display_name, cls.display_name)
+        return cls.display_name
+
+    @hybrid_property
+    def public_account_label(self):
+        if get_settings().auth_mode == "sso":
+            return self.sso_handle or UNREGISTERED_ACCOUNT_LABEL
+        return self.display_name
+
+    @public_account_label.expression
+    def public_account_label(cls):
+        if get_settings().auth_mode == "sso":
+            return func.coalesce(func.nullif(cls.sso_handle, ""), UNREGISTERED_ACCOUNT_LABEL)
         return cls.display_name
 
 

@@ -297,7 +297,7 @@ def query_jobs(*, detail=False, dialect=None, jobs=Job):
     fields = [jobs.id, jobs.problem_id, jobs.user_id, jobs.kind, jobs.status, jobs.revision, jobs.workspace_version,
               jobs.created_at, jobs.started_at, jobs.finished_at, Problem.slug,
               Problem.document["info"]["name"].as_string().label("problem_name"), Problem.deleted,
-              User.public_display_name.label("requester_name"), User.public_handle.label("requester_handle"), User.email.label("requester_email")]
+              User.public_account_label.label("requester_name"), User.public_handle.label("requester_handle"), User.email.label("requester_email")]
     if detail:
         fields.extend([jobs.options, jobs.result])
     elif dialect == "postgresql":
@@ -340,7 +340,7 @@ def list_jobs(page: int = Query(default=1, ge=1, le=1000000), page_size: int = Q
         needle = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.where(or_(*(field.ilike(needle, escape="\\") for field in (
             Job.id, Job.options["name"].as_string(), Problem.slug, Problem.document["info"]["name"].as_string(),
-            User.public_display_name, User.public_handle, User.email))))
+            User.public_account_label, User.public_handle, User.email))))
     filtered = query.subquery()
     counts = dict(db.execute(select(filtered.c.status, func.count()).group_by(filtered.c.status)).all())
     total = sum(counts.values())

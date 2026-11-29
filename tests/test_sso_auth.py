@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app import sso_auth
 from app.auth_preflight import main as auth_preflight
 from app.config import get_settings
-from app.db import Access, Problem, SessionLocal, User, now
+from app.db import Access, Issue, Job, Problem, SessionLocal, User, now
 
 SECRET = "test-independent-editor-service-key"
 TOKEN = "opaque-test-identity-cookie"
@@ -108,7 +108,11 @@ def test_new_session_reuses_project_owner_and_leaves_legacy_aliases(problem, own
     }
     project = owner.get(f"/api/problems/{problem}").json()["problem"]
     assert project["role"] == "OWNER"
-    assert project["owner_name"] == name
+    assert project["owner_name"] == "7ranger"
+    assert owner.get(f"/api/problems/{problem}/revisions").json()[0]["author"] == "7ranger"
+    assert owner.get(f"/api/problems/{problem}/revision-status").json()["author"] == "7ranger"
+    preview = owner.get(f"/api/problems/{problem}/revision-preview", params={"from_revision": -1})
+    assert preview.json()["commits"]["items"][0]["author"] == "7ranger"
     assert owner.get("/api/service-master/problems").status_code == 200
     with SessionLocal() as db:
         linked = db.get(User, local_id)
@@ -116,10 +120,67 @@ def test_new_session_reuses_project_owner_and_leaves_legacy_aliases(problem, own
         assert linked.display_name == legacy_name
         assert linked.sso_display_name == name
         assert db.scalar(select(User.public_display_name).where(User.id == local_id)) == name
+        assert linked.public_account_label == "7ranger"
+        assert db.scalar(select(User.public_account_label).where(User.id == local_id)) == "7ranger"
         assert db.scalar(select(User).where(User.handle == "7ranger")).central_account_id is None
         monkeypatch.setattr(get_settings(), "auth_mode", "zoj")
         assert linked.public_display_name == legacy_name
+        assert linked.public_account_label == legacy_name
         assert db.scalar(select(User.public_display_name).where(User.id == local_id)) == legacy_name
+
+
+def test_issue_comments_keep_text_without_exposing_old_names_or_author_ids(problem, owner, request):
+    base = f"/api/problems/{problem}/issues"
+    issue = owner.post(base, json={"title": "검수 의견", "content": "재현 조건"}).json()
+    path = f"{base}/{issue['id']}"
+    with SessionLocal.begin() as db:
+        stored = db.get(Issue, issue["id"])
+        author_id = stored.author_id
+        historical = {"author": "이전 실명", "content": "원래 댓글", "changes": [], "created_at": 15}
+        stored.comments = [historical]
+
+    assert owner.get(base).json()[0]["comments"] == [historical]
+    request.getfixturevalue("central")
+    owner.cookies.set(sso_auth.COOKIE, TOKEN)
+    updated = owner.patch(path, json={"comment": "새 댓글"})
+    assert updated.status_code == 200, updated.text
+    data = updated.json()
+    assert data["author"] == "7ranger"
+    assert data["comments"][0] == {**historical, "author": "이전 작성자"}
+    assert data["comments"][1]["author"] == "7ranger"
+    assert data["comments"][1]["content"] == "새 댓글"
+    assert "author_id" not in data["comments"][1]
+    assert owner.get(base).json()[0]["comments"] == data["comments"]
+    with SessionLocal() as db:
+        comments = db.get(Issue, issue["id"]).comments
+        assert comments[0] == historical
+        assert comments[1]["author_id"] == author_id
+
+
+def test_job_history_identifies_authors_by_handle_after_sso_cutover(problem, owner, request):
+    with SessionLocal.begin() as db:
+        historical = User(email="reviewer@example.com", handle="reviewer", display_name="지난 작업 작성자")
+        db.add(historical)
+        db.flush()
+        project = db.get(Problem, problem)
+        job = Job(problem_id=problem, user_id=historical.id, kind="verify", status="completed",
+                  document=project.document, document_hash="0" * 64, workspace_version=0, revision=0)
+        db.add(job)
+        db.flush()
+        job_id = job.id
+
+    base = f"/api/problems/{problem}/jobs"
+    assert owner.get(base).json()[0]["requester"]["display_name"] == "지난 작업 작성자"
+    request.getfixturevalue("central")
+    owner.cookies.set(sso_auth.COOKIE, TOKEN)
+    value = owner.get(base).json()[0]
+    assert value["requester"]["display_name"] == "아이디 미등록"
+    assert value["requester"]["handle"] == ""
+    comment_path = f"{base}/{job_id}/comments"
+    comment = owner.post(comment_path, json={"content": "새 검수 의견"})
+    assert comment.status_code == 201, comment.text
+    assert comment.json()["author"] == "7ranger"
+    assert owner.get(comment_path).json() == [comment.json()]
 
 
 def test_identity_does_not_reassign_a_differently_linked_account(client, central):

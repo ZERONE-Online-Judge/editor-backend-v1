@@ -3,7 +3,7 @@ import asyncio
 from time import monotonic
 
 from fastapi import APIRouter, Query, Request, Response
-from sqlalchemy import exists, or_, select
+from sqlalchemy import case, exists, or_, select
 from starlette.concurrency import run_in_threadpool
 
 from .auth import current_user
@@ -22,7 +22,8 @@ def viewer_id(request):
 def revision_status(problem_id, user_id):
     with SessionLocal() as db:
         direct = exists(select(Access.problem_id).where(Access.problem_id == Problem.id, Access.user_id == user_id))
-        row = db.execute(select(Problem.revision, Revision.message, Revision.created_at, User.public_display_name.label("display_name"))
+        author = case((User.id.is_not(None), User.public_account_label)).label("author")
+        row = db.execute(select(Problem.revision, Revision.message, Revision.created_at, author)
             .select_from(Problem)
             .outerjoin(Revision, (Revision.problem_id == Problem.id) & (Revision.number == Problem.revision))
             .outerjoin(User, User.id == Revision.author_id)
@@ -30,7 +31,7 @@ def revision_status(problem_id, user_id):
                    or_(direct, Problem.id.in_(visible_problem_ids(db, user_id))))).first()
         if row is None:
             fail("not_found", "문제를 찾을 수 없습니다.", 404)
-        return {"revision": row.revision, "author": row.display_name,
+        return {"revision": row.revision, "author": row.author,
                 "message": (row.message or "")[:240], "created_at": row.created_at}
 
 

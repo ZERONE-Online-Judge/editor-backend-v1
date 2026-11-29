@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api", tags=["collaboration"])
 def accesses(problem_id: str, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
     authorize(db, problem_id, user, permission="manage_access")
     rows = db.scalars(select(Access).where(Access.problem_id == problem_id)).all()
-    return [{"user_id": a.user_id, "handle": db.get(User, a.user_id).public_handle, "display_name": db.get(User, a.user_id).public_display_name, "role": a.role, "reviewer": a.reviewer, "translator": a.translator, "permissions": sorted(grants(a))} for a in rows]
+    return [{"user_id": a.user_id, "handle": db.get(User, a.user_id).public_handle, "display_name": db.get(User, a.user_id).public_account_label, "role": a.role, "reviewer": a.reviewer, "translator": a.translator, "permissions": sorted(grants(a))} for a in rows]
 
 
 class SetAccess(Strict):
@@ -102,14 +102,36 @@ def set_access(problem_id: str, values: SetAccess, user: User = Depends(current_
 def issues(problem_id: str, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
     authorize(db, problem_id, user)
     rows = db.scalars(select(Issue).where(Issue.problem_id == problem_id).order_by(Issue.updated_at.desc())).all()
-    return [issue_json(db, row) for row in rows]
+    return issues_json(db, rows)
 
 
-def issue_json(db, row):
-    return {"id": row.id, "title": row.title, "content": row.content, "kind": row.kind, "status": row.status,
-            "author": db.get(User, row.author_id).public_display_name,
-            "assignee": db.get(User, row.assignee_id).public_handle if row.assignee_id else "", "comments": row.comments,
-            "created_at": row.created_at, "updated_at": row.updated_at}
+def issues_json(db, rows):
+    if not rows:
+        return []
+    shared_accounts = get_settings().auth_mode == "sso"
+    people_ids = {row.author_id for row in rows}
+    people_ids.update(row.assignee_id for row in rows if row.assignee_id)
+    if shared_accounts:
+        people_ids.update(comment["author_id"] for row in rows for comment in row.comments if comment.get("author_id"))
+    people = {person.id: person for person in db.scalars(select(User).where(User.id.in_(people_ids)))}
+
+    def comments_json(comments):
+        result = []
+        for comment in comments:
+            # A saved display name does not identify its original account.
+            author = comment.get("author")
+            if shared_accounts:
+                person = people.get(comment.get("author_id"))
+                author = person.public_account_label if person else "이전 작성자"
+            result.append({"author": author, "content": comment["content"],
+                           "changes": comment["changes"], "created_at": comment["created_at"]})
+        return result
+
+    return [{"id": row.id, "title": row.title, "content": row.content, "kind": row.kind, "status": row.status,
+             "author": people[row.author_id].public_account_label,
+             "assignee": people[row.assignee_id].public_handle if row.assignee_id else "",
+             "comments": comments_json(row.comments), "created_at": row.created_at, "updated_at": row.updated_at}
+            for row in rows]
 
 
 def issue_permission(db, problem_id, user):
@@ -144,7 +166,7 @@ def add_issue(problem_id: str, values: NewIssue, user: User = Depends(current_us
     row = Issue(problem_id=problem_id, author_id=user.id, title=values.title, content=values.content, kind=values.kind, assignee_id=assignee(db, problem_id, values.assignee))
     db.add(row)
     db.commit()
-    return issue_json(db, row)
+    return issues_json(db, [row])[0]
 
 
 class IssueUpdate(Strict):
@@ -178,10 +200,11 @@ def update_issue(problem_id: str, issue_id: str, values: IssueUpdate, user: User
             row.assignee_id = target
     if not values.comment.strip() and not changes:
         fail("empty_change", "댓글이나 변경사항이 필요합니다.")
-    row.comments = [*row.comments, {"author": user.public_display_name, "content": values.comment, "changes": changes, "created_at": now()}]
+    row.comments = [*row.comments, {"author_id": user.id, "author": user.public_account_label,
+                                    "content": values.comment, "changes": changes, "created_at": now()}]
     row.updated_at = now()
     db.commit()
-    return issue_json(db, row)
+    return issues_json(db, [row])[0]
 
 
 class CollectionValues(Strict):

@@ -38,7 +38,7 @@ def problem_json(db, problem, user, context=None):
     placement = db.get(Placement, (user.id, problem.id))
     doc = working.document if working and editing(access) else problem.document
     return {"id": problem.id, "slug": problem.slug, "name": doc["info"]["name"], "owner": owner.public_handle,
-            "owner_name": owner.public_display_name, "role": access.role, "reviewer": access.reviewer,
+            "owner_name": owner.public_account_label, "role": access.role, "reviewer": access.reviewer,
             "translator": access.translator, "permissions": sorted(grants(access)),
             "direct_permissions": sorted(grants(direct.get(problem.id))),
             "inherited_permissions": sorted(grants(inherited, folder=True) & PROBLEM), "revision": problem.revision,
@@ -289,7 +289,7 @@ def download_blob(problem_id: str, sha: str, user: User = Depends(current_user),
 def revisions(problem_id: str, user: User = Depends(current_user), db: Session = Depends(session_dependency),
               page: int | None = page_number(), page_size: int = page_length()):
     authorize(db, problem_id, user)
-    query = select(Revision, User.public_display_name).join(User, User.id == Revision.author_id).where(Revision.problem_id == problem_id).order_by(Revision.number.desc())
+    query = select(Revision, User.public_account_label).join(User, User.id == Revision.author_id).where(Revision.problem_id == problem_id).order_by(Revision.number.desc())
     rows, metadata = page_rows(db, query, page, page_size) if page else (db.execute(query).all(), None)
     items = [{"number": r.number, "message": r.message, "minor": r.minor, "author": author, "created_at": r.created_at, "hash": document_hash(r.document)} for r, author in rows]
     return {**metadata, "items": items} if metadata else items

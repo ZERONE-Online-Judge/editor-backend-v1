@@ -15,7 +15,7 @@ def enqueue(db, *, kind, resource_id, resource_name, email, actor, permissions, 
         AccessMail.resource_id == resource_id, AccessMail.recipient_email == email.lower(),
         AccessMail.status.in_(["pending", "sending"])).values(status="cancelled", lease=None))
     db.add(AccessMail(kind=kind, resource_id=resource_id, resource_name=" ".join(resource_name.split())[:200] or "문제",
-        recipient_email=email.lower(), actor_name=" ".join(actor.public_display_name.split())[:80] or "운영자",
+        recipient_email=email.lower(), actor_name=" ".join(actor.public_account_label.split())[:80] or "운영자",
         permissions=sorted(permissions), invitation_id=invitation_id, expires_at=expires_at))
 
 
