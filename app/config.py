@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     work_dir: Path = Path("data/work")
     public_origin: str = "http://localhost:5190"
+    core_admin_token: SecretStr | None = None
     session_secret: str = "local-only-editor-development-secret-change-in-production"
     session_days: int = 7
     mail_mode: str = "console"

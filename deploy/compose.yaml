@@ -38,6 +38,7 @@ x-api: &api
   restart: unless-stopped
   environment: &api-environment
     <<: *environment
+    EDITOR_CORE_ADMIN_TOKEN: ${EDITOR_CORE_ADMIN_TOKEN:-}
     EDITOR_RELEASE_SHA: ${EDITOR_BACKEND_SHA:-legacy}
     EDITOR_ZOJ_PUBLIC_ORIGIN: ${EDITOR_ZOJ_PUBLIC_ORIGIN:-https://zoj.kr}
   volumes: &data-volumes

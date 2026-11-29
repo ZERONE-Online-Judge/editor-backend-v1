@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from . import shared_folders, auth, collaboration, downloads, jobs, problems, packages, folders, zoj, library, revision_updates, revision_history, blob_text_formats
 from .config import get_settings
-from . import judge_bridge
+from . import core_admin, judge_bridge
 from .db import Base, engine
 
 
@@ -74,3 +74,4 @@ from . import service_master
 app.include_router(service_master.router)
 from . import admin_job_history
 app.include_router(admin_job_history.router)
+app.include_router(core_admin.router)
