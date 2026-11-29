@@ -47,6 +47,33 @@ Admin의 Editor 전용 키와 일치시킵니다. 공통 Judge로 옮길 때는 
 설정합니다. API 주소는 HTTPS의 `/api`까지 포함합니다. 기존 로그인 방식과
 대회 문제 전달에 쓰는 `EDITOR_ZOJ_API_URL`은 각각 별도로 관리합니다.
 
+### Core 연결 설정과 로그인 전환
+
+Editor 백엔드 저장소의 GitHub `production` 환경에 `EDITOR_SSO_CLIENT_SECRET`과
+`EDITOR_CORE_ADMIN_TOKEN`을 **Secrets**로 등록합니다. 아직 공개 DNS를 쓰지 않는
+편집 서버에서는 필요할 때만 `EDITOR_SSO_HOST_IP`를 **Variables**에 지정합니다.
+앱은 연결 주소가 달라져도 `https://sso.zoj.kr`로 요청하고 이 이름의 인증서를
+검증합니다. 고정 주소가 필요 없으면 변수 값을 비웁니다.
+
+1. `main`의 **Stage Editor Core settings**에서 `stage`를 선택합니다. 기존 배포
+   잠금으로 `editor.env`와 이전 설정을 모드 `600`으로 저장합니다. 이미 SSO를
+   쓰는 설정은 이 단계에서 변경하지 않습니다.
+2. **Editor Backend CI**를 `main`에서 실행합니다. 기존 인증 방식으로 새
+   API와 워커가 올라온 상태에서 Editor 관리자 통계와 기존 로그인·실행을
+   확인합니다. SSO 호스트 설정은 API·워커에만 전달됩니다.
+3. 계정 이전, 세션·메일 전환, Editor에서 SSO로의 HTTPS와 인증서 확인이 끝나면
+   다음 배포를 조정하는 중에 `prepare-sso`를 실행하고 같은 브랜치에서 **Editor
+   Backend CI**를 실행합니다. 후보의 인증 사전 점검 또는 경로 확인이 실패하면
+   이전 실행 슬롯을 복구합니다. 이때 `prepare-legacy`도 실행하여 이후 배포가
+   기존 로그인 모드로 시작하도록 되돌립니다.
+4. 활성화 뒤 되돌리려면 다음 배포를 조정하는 중에 `prepare-legacy`를 실행하고,
+   되돌릴 기존 슬롯이 남아 있으면 **Roll back Editor release**를 실행합니다.
+   이후 해당 슬롯의 `/api/health`, 기존 로그인 및 워커 활동을 확인합니다.
+   정상 기존 슬롯이 없다면 **Editor Backend CI**로 기존 인증 모드를 배포합니다.
+
+설정 워크플로에서는 실행 중인 컨테이너를 변경하지 않습니다. 준비 모드 설정과
+대응 배포 사이에는 다른 Editor 배포가 시작되지 않도록 순서를 맞춥니다.
+
 ## Blue/green 배포와 복구
 
 양쪽 저장소의 배포와 정기 백업은 같은

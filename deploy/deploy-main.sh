@@ -17,6 +17,7 @@ release_file="$root/config/release.env"
 exec 9>"$root/config/deploy.lock"
 flock -w 2400 9
 [[ ! -f "$root/config/recovery-required" ]] || { echo 'A previous recovery needs reconciliation; inspect recovery-required before another deployment.' >&2; exit 1; }
+compose_hosts=$(python3 "$script_dir/core_settings.py" hosts "$env_file")
 # Values are data, never shell source. Keep compatibility with existing backups.
 release_value() { sed -n "s/^$1=//p" "${2:-$release_file}"; }
 load_release() {
@@ -110,6 +111,10 @@ export EDITOR_FRONTEND_IMAGE="zoj-editor-frontend:$frontend_sha"
 export EDITOR_BACKEND_SHA="$backend_sha" EDITOR_FRONTEND_SHA="$frontend_sha"
 export EDITOR_LEGACY_API_IMAGE="$old_backend"
 compose=(docker compose --project-name zoj-editor --project-directory "$backend_repo/deploy" --env-file "$env_file" -f "$compose_snapshot")
+if [[ -n "$compose_hosts" ]]; then
+    printf '%s\n' "$compose_hosts" > "$gateway_backup/sso-hosts.json"
+    compose+=(-f "$gateway_backup/sso-hosts.json")
+fi
 legacy_compose=(env "EDITOR_API_IMAGE=$old_backend" "EDITOR_FRONTEND_IMAGE=$old_frontend"
     "EDITOR_RUNNER_IMAGE=$(release_value EDITOR_RUNNER_IMAGE "$previous")"
     "EDITOR_RENDER_IMAGE=$(release_value EDITOR_RENDER_IMAGE "$previous")"

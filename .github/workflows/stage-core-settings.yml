@@ -1,0 +1,52 @@
+name: Stage Editor Core settings
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Update private settings for the next deployment
+        type: choice
+        default: stage
+        options:
+          - stage
+          - prepare-sso
+          - prepare-legacy
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, zoj-editor, editor-backend]
+    environment: production
+    timeout-minutes: 15
+    concurrency:
+      group: editor-backend-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Stage private settings while retaining legacy login
+        if: inputs.action == 'stage'
+        env:
+          EDITOR_SSO_CLIENT_SECRET: ${{ secrets.EDITOR_SSO_CLIENT_SECRET }}
+          EDITOR_CORE_ADMIN_TOKEN: ${{ secrets.EDITOR_CORE_ADMIN_TOKEN }}
+          EDITOR_SSO_HOST_IP: ${{ vars.EDITOR_SSO_HOST_IP }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(hostname)" = zoj-editor
+          config=/srv/zoj-editor/config
+          flock -w 600 "$config/deploy.lock" python3 deploy/core_settings.py stage "$config/editor.env"
+      - name: Prepare the selected login mode without deploying
+        if: inputs.action == 'prepare-sso' || inputs.action == 'prepare-legacy'
+        env:
+          CORE_SETTINGS_ACTION: ${{ inputs.action }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(hostname)" = zoj-editor
+          config=/srv/zoj-editor/config
+          flock -w 600 "$config/deploy.lock" python3 deploy/core_settings.py "$CORE_SETTINGS_ACTION" "$config/editor.env"
