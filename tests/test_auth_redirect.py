@@ -37,5 +37,18 @@ def test_login_and_security_redirects_never_carry_credentials(client, central):
 
 
 def test_local_mode_retains_independent_development_login(client):
-    assert client.get('/api/auth/config').json()['mode'] == 'local'
+    assert client.get('/api/auth/config').json() == {
+        'mode': 'local', 'login_url': '/api/auth/redirect',
+    }
     assert client.get('/api/auth/redirect', follow_redirects=False).headers['location'] == '/login'
+
+
+def test_sso_config_returns_only_the_public_origin(client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'auth_mode', 'sso')
+    monkeypatch.setattr(settings, 'sso_public_origin', 'https://identity.example.test/')
+    assert client.get('/api/auth/config').json() == {
+        'mode': 'sso',
+        'login_url': '/api/auth/redirect',
+        'sso_origin': 'https://identity.example.test',
+    }

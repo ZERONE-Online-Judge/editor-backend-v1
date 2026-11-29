@@ -43,7 +43,11 @@ def require_account_portal():
 
 @router.get('/config')
 def config():
-    return {'mode': get_settings().auth_mode, 'login_url': '/api/auth/redirect'}
+    settings = get_settings()
+    data = {'mode': settings.auth_mode, 'login_url': '/api/auth/redirect'}
+    if settings.auth_mode == "sso":
+        data["sso_origin"] = settings.sso_public_origin.rstrip("/")
+    return data
 
 
 @router.get('/redirect')
