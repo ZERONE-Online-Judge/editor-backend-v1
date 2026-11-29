@@ -1,6 +1,73 @@
+from contextlib import contextmanager
+import ssl
 from types import SimpleNamespace
 
+import certifi
+import httpx
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
 from app import core_judge, judge_bridge
+from app.config import Settings
+
+
+@pytest.mark.parametrize("ca_file", ["", certifi.where()])
+def test_core_judge_sets_only_its_own_tls_trust(monkeypatch, ca_file):
+    settings = Settings(
+        _env_file=None,
+        auth_mode="local",
+        core_judge_api_url="https://core.test/api",
+        core_judge_token="editor-test-token-not-a-live-credential",
+        core_judge_ca_file=ca_file,
+    )
+    monkeypatch.setattr(core_judge, "get_settings", lambda: settings)
+    calls = {}
+
+    def request(method, url, **options):
+        calls["request"] = (method, url, options)
+        return httpx.Response(200, json={"data": {"online_nodes": 1}})
+
+    @contextmanager
+    def client(**options):
+        calls["client"] = options
+        yield SimpleNamespace(request=request)
+
+    monkeypatch.setattr(core_judge.httpx, "Client", client)
+    assert core_judge.request("GET", "/capabilities") == {"online_nodes": 1}
+    assert calls["request"][:2] == ("GET", "https://core.test/api/judge/v1/editor/capabilities")
+    assert calls["client"]["trust_env"] is False
+    verify = calls["client"]["verify"]
+    if ca_file:
+        assert isinstance(verify, ssl.SSLContext)
+        assert verify.verify_mode == ssl.CERT_REQUIRED
+        assert verify.check_hostname is True
+        assert verify.get_ca_certs()
+    else:
+        assert settings.core_judge_ca_file is None
+        assert verify is True
+
+
+def test_core_judge_ca_requires_the_matching_transport(monkeypatch):
+    monkeypatch.delenv("EDITOR_CORE_JUDGE_API_URL", raising=False)
+    monkeypatch.delenv("EDITOR_CORE_JUDGE_TOKEN", raising=False)
+    with pytest.raises(ValidationError, match="Set EDITOR_CORE_JUDGE_API_URL ending in /api"):
+        Settings(_env_file=None, auth_mode="local", core_judge_ca_file="/certs/core.crt")
+
+
+def test_missing_core_ca_returns_a_sanitized_transport_error(monkeypatch, tmp_path):
+    settings = Settings(
+        _env_file=None,
+        auth_mode="local",
+        core_judge_api_url="https://core.test/api",
+        core_judge_token="editor-test-token-not-a-live-credential",
+        core_judge_ca_file=tmp_path / "missing.crt",
+    )
+    monkeypatch.setattr(core_judge, "get_settings", lambda: settings)
+    with pytest.raises(HTTPException) as error:
+        core_judge.request("GET", "/capabilities")
+    assert error.value.status_code == 503
+    assert error.value.detail == {"message": "공용 채점기에 연결할 수 없습니다."}
 
 
 def test_common_capabilities_keep_editor_admission_contract(monkeypatch):

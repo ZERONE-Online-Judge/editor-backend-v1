@@ -11,6 +11,9 @@ on:
           - stage
           - prepare-sso
           - prepare-legacy
+          - stage-judge
+          - prepare-legacy-judge
+          - verify-judge
 
 permissions:
   contents: read
@@ -50,3 +53,55 @@ jobs:
           test "$(hostname)" = zoj-editor
           config=/srv/zoj-editor/config
           flock -w 600 "$config/deploy.lock" python3 deploy/core_settings.py "$CORE_SETTINGS_ACTION" "$config/editor.env"
+      - name: Check Core Judge from the Editor API and stage private settings
+        if: inputs.action == 'stage-judge'
+        env:
+          EDITOR_CORE_JUDGE_API_URL: ${{ vars.EDITOR_CORE_JUDGE_API_URL }}
+          EDITOR_CORE_JUDGE_CA_PEM: ${{ vars.EDITOR_CORE_JUDGE_CA_PEM }}
+          EDITOR_CORE_JUDGE_TOKEN: ${{ secrets.EDITOR_CORE_JUDGE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(hostname)" = zoj-editor
+          root=/srv/zoj-editor
+          config="$root/config"
+          exec 9>"$config/deploy.lock"
+          flock -w 600 9
+          test ! -e "$config/recovery-required"
+          python3 deploy/core_settings.py check-judge "$config/editor.env"
+          image=$(sed -n 's/^EDITOR_API_IMAGE=//p' "$config/release.env")
+          [[ $image =~ ^zoj-editor-api:[a-f0-9]{40}$ ]]
+          certificate=$(mktemp)
+          trap 'rm -f -- "$certificate"' EXIT
+          printf '%s\n' "$EDITOR_CORE_JUDGE_CA_PEM" > "$certificate"
+          openssl x509 -in "$certificate" -noout -checkend 0 >/dev/null
+          chmod 0644 "$certificate"
+          docker run --rm --pull never --network zoj-editor_default \
+            --env EDITOR_AUTH_MODE=local --env EDITOR_CORE_JUDGE_API_URL \
+            --env EDITOR_CORE_JUDGE_TOKEN --env EDITOR_CORE_JUDGE_CA_FILE=/certs/core-judge-ca.crt \
+            --mount "type=bind,src=$certificate,dst=/certs/core-judge-ca.crt,readonly" \
+            --entrypoint python "$image" -m app.execution_preflight
+          docker run --rm --pull never --network none --user 0 \
+            --mount "type=bind,src=$certificate,dst=/public-ca,readonly" \
+            --mount "type=bind,src=$root/certs,dst=/certs" --entrypoint sh "$image" -ec '
+              temp=$(mktemp /certs/core-judge-ca.pending.XXXXXX)
+              trap '\''rm -f -- "$temp"'\'' EXIT
+              install -m 0644 /public-ca "$temp"
+              mv -f -- "$temp" /certs/core-judge-ca.crt
+            '
+          python3 deploy/core_settings.py stage-judge "$config/editor.env"
+      - name: Prepare the legacy Judge route without deploying
+        if: inputs.action == 'prepare-legacy-judge'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(hostname)" = zoj-editor
+          config=/srv/zoj-editor/config
+          flock -w 600 "$config/deploy.lock" python3 deploy/core_settings.py prepare-legacy-judge "$config/editor.env"
+      - name: Check the active Editor worker using a temporary fixture
+        if: inputs.action == 'verify-judge'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(hostname)" = zoj-editor
+          bash deploy/check-judge.sh --core

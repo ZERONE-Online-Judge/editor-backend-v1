@@ -44,7 +44,11 @@ Docker·Compose·전용 `editor-runner` 계정과 서비스를 설치합니다. 
 통합 관리자에서 Editor 통계와 작업 내역을 조회하려면 `EDITOR_CORE_ADMIN_TOKEN`을
 Admin의 Editor 전용 키와 일치시킵니다. 공통 Judge로 옮길 때는 기존 실행과
 결과 반영을 마무리하고 `EDITOR_CORE_JUDGE_API_URL`과 `EDITOR_CORE_JUDGE_TOKEN`을
-설정합니다. API 주소는 HTTPS의 `/api`까지 포함합니다. 기존 로그인 방식과
+설정합니다. API 주소는 HTTPS의 `/api`까지 포함합니다. 사설 CA로 서명한
+인증서를 쓰면 `/srv/zoj-editor/certs/core-judge-ca.crt`에 공개 CA 인증서를
+넣고 `EDITOR_CORE_JUDGE_CA_FILE=/certs/core-judge-ca.crt`로 지정합니다.
+API와 워커는 `/certs`를 읽기 전용으로 읽고 HTTPS 서버 이름이나 IP를 검증합니다.
+이 설정을 비우면 기본 신뢰 저장소를 사용합니다. 기존 로그인 방식과
 대회 문제 전달에 쓰는 `EDITOR_ZOJ_API_URL`은 각각 별도로 관리합니다.
 
 ### Core 연결 설정과 로그인 전환
@@ -73,6 +77,23 @@ Editor 백엔드 저장소의 GitHub `production` 환경에 `EDITOR_SSO_CLIENT_S
 
 설정 워크플로에서는 실행 중인 컨테이너를 변경하지 않습니다. 준비 모드 설정과
 대응 배포 사이에는 다른 Editor 배포가 시작되지 않도록 순서를 맞춥니다.
+
+### Core Judge 전환
+
+1. Editor 백엔드에 사설 CA를 지원하는 버전을 먼저 배포합니다. 이때는 기존
+   채점 경로를 계속 사용합니다.
+2. GitHub `production` 환경에 Editor 전용 `EDITOR_CORE_JUDGE_TOKEN`을 Secret으로,
+   사설 HTTPS API 주소 `EDITOR_CORE_JUDGE_API_URL`과 공개 CA 인증서 PEM 전체
+   `EDITOR_CORE_JUDGE_CA_PEM`을 Variables로 등록합니다.
+3. **Stage Editor Core settings**의 `stage-judge`를 실행합니다. 배포 잠금 아래
+   현재 API 이미지와 Editor의 Docker 네트워크에서 TLS와 에이전트를 확인한 뒤
+   다음 배포용 환경과 읽기 전용 마운트용 CA를 준비합니다.
+4. **Editor Backend CI**를 `main`에서 실행합니다. 후보 API의 실행 사전 점검을
+   거쳐 기존 워커의 작업이 끝난 뒤 전환합니다. **Stage Editor Core settings**의
+   `verify-judge`로 임시 계정과 문제를 만들어 물리 채점과 Core 기록을 확인합니다.
+5. 기존 채점 경로로 돌아가려면 `prepare-legacy-judge`를 먼저 실행합니다.
+   직전 정상 슬롯이 남아 있으면 **Roll back Editor release**를 실행합니다.
+   그 슬롯이 이미 교체되었으면 **Editor Backend CI**로 다시 배포합니다.
 
 ## Blue/green 배포와 복구
 

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete, select
 
+from . import core_judge
 from .config import get_settings
 from .db import Access, Blob, Job, Problem, Revision, SessionLocal, User, WorkingCopy, now
 from .demo import populate
@@ -21,8 +22,13 @@ def main():
     parser.add_argument('--large-files', action='store_true')
     parser.add_argument('--language-policy', action='store_true')
     parser.add_argument('--native-reference', action='store_true')
+    parser.add_argument('--core', action='store_true', help='Verify the active Core route with a disposable Editor-only account')
     args = parser.parse_args()
-    if not get_settings().zoj_api_url:
+    if args.core and (args.large_files or args.language_policy or args.native_reference):
+        parser.error('Choose one physical check at a time.')
+    if args.core and not core_judge.enabled():
+        raise SystemExit('The active Editor worker has not been switched to Core Judge.')
+    if not (get_settings().zoj_api_url or core_judge.enabled()):
         raise SystemExit('Configure ZOJ judging before running this check.')
     if args.native_reference:
         from .reference_output_smoke import run
@@ -33,10 +39,17 @@ def main():
         from .language_policy_smoke import run
         return run()
     fixture_id = uuid4().hex
+    fixture_user_id = uuid4().hex if args.core else None
     job_id = None
     try:
         with SessionLocal() as db:
-            user = db.scalar(select(User).where(User.central_account_id.is_not(None)).order_by(User.created_at).limit(1))
+            if fixture_user_id:
+                user = User(id=fixture_user_id, email=f'judge-check-{fixture_id}@example.test',
+                            handle=f'smoke-{fixture_user_id}', display_name='Editor Judge check')
+                db.add(user)
+                db.flush()
+            else:
+                user = db.scalar(select(User).where(User.central_account_id.is_not(None)).order_by(User.created_at).limit(1))
             if not user:
                 raise SystemExit('Sign into Editor with an existing shared account first.')
             problem = Problem(id=fixture_id, owner_id=user.id, slug='judge-check-' + fixture_id, document={})
@@ -103,6 +116,7 @@ def main():
                 if blob_path(prepared[key]).stat().st_size != 48 * 1024**2:
                     raise RuntimeError('Large generator/Main output was truncated.')
         seen = set()
+        core_run_ids = set()
         for solution in result['solutions']:
             name = solution['name']
             records = solution.get('judge_runs', [])
@@ -120,6 +134,8 @@ def main():
                     if len(read_blob(case['actual_sha'])) != case['output_size']:
                         raise RuntimeError('Stored stdout size differs from captured bytes: ' + name)
             seen.add(name)
+            if args.core:
+                core_run_ids.update(record['id'] for record in records)
             print(json.dumps({'source': name, 'verdict': expected[name], 'complete': solution['complete'],
                               'runs': [{k: r.get(k) for k in ('node_name', 'agent_version', 'testcase_count', 'runtime_ms', 'memory_kb')} for r in records]}, ensure_ascii=False), flush=True)
         if seen != set(expected) or result.get('mismatches') != ([] if args.large_files else ['broken.cpp']) or result['runtime']['backend'] != 'zoj' or result['preparation_runtime']['backend'] not in {'editor', 'agent'}:
@@ -128,10 +144,20 @@ def main():
         judging = progress.get('judging', progress)
         if (judging.get('current'), judging.get('total'), judging.get('percent'), progress.get('completed_solutions')) != ((2, 2, 100, 2) if args.large_files else (21, 24, 87, 8)):
             raise RuntimeError('Confirmed progress must exclude the unexecuted compile-error tests.')
+        if args.core:
+            execution = [record for record in result.get('execution_runs', []) if record.get('task_id')]
+            raw_execution = next((record for record in execution if record.get('runtime') != 'reference'), None)
+            if not raw_execution:
+                raise RuntimeError('Editor preparation did not record an agent execution.')
+            core_run_ids.add(raw_execution['task_id'])
+            if any(core_judge.request('GET', '/jobs/' + run_id, timeout=15).get('status') != 'completed'
+                   for run_id in sorted(core_run_ids)):
+                raise RuntimeError('The Editor fixture results were not recorded in Core Judge.')
+            print(f'Core Judge confirmed {len(core_run_ids)} completed fixture runs.', flush=True)
         print('Physical judge integration verified; temporary Editor fixture will be removed.', flush=True)
     finally:
-        # Delete only this randomly identified fixture. Never seed accounts,
-        # modify a contest, or unlink blobs still owned by another project.
+        # Delete only this randomly identified project and its disposable owner.
+        # Keep blobs still owned by another project.
         with SessionLocal() as db:
             if job_id:
                 job = db.get(Job, job_id)
@@ -142,6 +168,8 @@ def main():
             for model in (Job, WorkingCopy, Revision, Access, Blob):
                 db.execute(delete(model).where(model.problem_id == fixture_id))
             db.execute(delete(Problem).where(Problem.id == fixture_id))
+            if fixture_user_id:
+                db.execute(delete(User).where(User.id == fixture_user_id))
             db.commit()
             for sha in hashes:
                 if not db.scalar(select(Blob.sha256).where(Blob.sha256 == sha).limit(1)):

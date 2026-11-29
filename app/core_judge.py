@@ -1,6 +1,7 @@
 """Send immutable Editor execution work directly to Core Judge."""
 import base64
 import hashlib
+import ssl
 
 import httpx
 from fastapi import HTTPException
@@ -19,7 +20,10 @@ def request(method, path, *, package=None, payload=None, timeout=120, raw=False)
     headers = {"Authorization": f"Bearer {settings.core_judge_token.get_secret_value()}"}
     url = settings.core_judge_api_url.rstrip("/") + "/judge/v1/editor" + path
     try:
-        with httpx.Client(timeout=httpx.Timeout(timeout, connect=5), trust_env=False, follow_redirects=False) as client:
+        verify = (ssl.create_default_context(cafile=settings.core_judge_ca_file)
+                  if settings.core_judge_ca_file else True)
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=5), verify=verify,
+                          trust_env=False, follow_redirects=False) as client:
             if package is not None:
                 with package.open("rb") as source:
                     response = client.request(method, url, headers={**headers, "Content-Type": "application/zip"}, content=source)
@@ -33,7 +37,7 @@ def request(method, path, *, package=None, payload=None, timeout=120, raw=False)
             return None
         value = response.json()
         return value if raw else value["data"]
-    except (httpx.HTTPError, KeyError, ValueError) as error:
+    except (OSError, httpx.HTTPError, KeyError, ValueError) as error:
         raise HTTPException(503, {"message": "공용 채점기에 연결할 수 없습니다."}) from error
 
 

@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     folder_export_max_archive_bytes: int = Field(default=8 * 1024 ** 3, ge=1)
     core_judge_api_url: str = ""
     core_judge_token: SecretStr | None = None
+    core_judge_ca_file: Path | None = None
     zoj_api_url: str = ""
     zoj_public_origin: str = "https://zoj.kr"
     zoj_bridge_secret: SecretStr | None = None
@@ -60,7 +61,10 @@ class Settings(BaseSettings):
     sso_ca_file: Path | None = None
     sso_cookie_domain: str | None = None
 
-    @field_validator("zoj_ca_file", "mail_relay_ca_file", "auth_ca_file", "sso_ca_file", mode="before")
+    @field_validator(
+        "core_judge_ca_file", "zoj_ca_file", "mail_relay_ca_file",
+        "auth_ca_file", "sso_ca_file", mode="before",
+    )
     @classmethod
     def optional_ca(cls, value):
         return None if value == "" else value
@@ -108,7 +112,7 @@ class Settings(BaseSettings):
                 raise ValueError("Set EDITOR_MAIL_RELAY_SECRET of at least 32 characters")
             if self.env == "production" and mail_target.scheme != "https":
                 raise ValueError("Production mail transport requires HTTPS")
-        if self.core_judge_api_url or self.core_judge_token:
+        if self.core_judge_api_url or self.core_judge_token or self.core_judge_ca_file:
             core_target = urlsplit(self.core_judge_api_url)
             if not _http_endpoint(core_target) or core_target.path.rstrip("/") != "/api":
                 raise ValueError("Set EDITOR_CORE_JUDGE_API_URL ending in /api")

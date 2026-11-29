@@ -8,11 +8,14 @@ from pathlib import Path
 import re
 import shlex
 import tempfile
+from urllib.parse import urlsplit
 
 
 SSO_HOST = "sso.zoj.kr"
 KEY = re.compile(r"^\s*(?:export\s+)?([A-Z_][A-Z_0-9]*)\s*=")
 SLOT_SERVICES = ("api", "api-blue", "api-green", "worker", "worker-blue", "worker-green")
+JUDGE_CA_FILE = "/certs/core-judge-ca.crt"
+JUDGE_KEYS = ("EDITOR_CORE_JUDGE_API_URL", "EDITOR_CORE_JUDGE_TOKEN", "EDITOR_CORE_JUDGE_CA_FILE")
 
 
 def setting(lines, name):
@@ -96,9 +99,25 @@ def prepare_mode(path, original, mode):
     return replace_settings(path, original, {"EDITOR_AUTH_MODE": mode}, "editor.env.before-auth.")
 
 
+def judge_updates(lines):
+    url_key, token_key, ca_key = JUDGE_KEYS
+    origin = os.environ.get(url_key, "")
+    target = urlsplit(origin)
+    if (target.scheme != "https" or not target.hostname or target.username is not None
+            or target.password is not None or target.query or target.fragment or target.path != "/api"):
+        raise ValueError("Editor Core Judge requires a fixed HTTPS endpoint ending in /api")
+    token = safe_secret(token_key)
+    if token in (setting(lines, key) for key in (
+        "EDITOR_CORE_ADMIN_TOKEN", "EDITOR_SSO_CLIENT_SECRET", "EDITOR_ZOJ_BRIDGE_SECRET",
+    )):
+        raise ValueError("Use a distinct Editor Core Judge credential")
+    return {url_key: origin, token_key: token, ca_key: JUDGE_CA_FILE}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("hosts", "stage", "prepare-sso", "prepare-legacy"))
+    parser.add_argument("action", choices=("hosts", "stage", "prepare-sso", "prepare-legacy",
+                                           "check-judge", "stage-judge", "prepare-legacy-judge"))
     parser.add_argument("environment", type=Path)
     args = parser.parse_args()
     try:
@@ -111,6 +130,21 @@ def main():
             backup = stage(args.environment, original)
             print(f"Editor Core settings staged (legacy login active). Private backup: {backup}" if backup
                   else "Editor Core settings were already staged (legacy login active).")
+        elif args.action in {"check-judge", "stage-judge", "prepare-legacy-judge"}:
+            lines = original.splitlines()
+            if args.action == "check-judge":
+                judge_updates(lines)
+                return
+            if args.action == "stage-judge":
+                updates = judge_updates(lines)
+            else:
+                if not setting(lines, "EDITOR_ZOJ_API_URL") or not setting(lines, "EDITOR_ZOJ_BRIDGE_SECRET"):
+                    raise ValueError("Legacy Editor Judge must be configured before preparing it")
+                updates = dict.fromkeys(JUDGE_KEYS, "")
+            backup = replace_settings(args.environment, original, updates, "editor.env.before-judge.")
+            print("Editor judging settings are prepared for the next backend deployment.")
+            if backup:
+                print(f"Private backup: {backup}")
         else:
             mode = "sso" if args.action == "prepare-sso" else "zoj"
             backup = prepare_mode(args.environment, original, mode)

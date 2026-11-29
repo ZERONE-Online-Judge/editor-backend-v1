@@ -34,6 +34,7 @@ x-environment: &environment
   EDITOR_ZOJ_CA_FILE: ${EDITOR_ZOJ_CA_FILE:-}
   EDITOR_CORE_JUDGE_API_URL: ${EDITOR_CORE_JUDGE_API_URL:-}
   EDITOR_CORE_JUDGE_TOKEN: ${EDITOR_CORE_JUDGE_TOKEN:-}
+  EDITOR_CORE_JUDGE_CA_FILE: ${EDITOR_CORE_JUDGE_CA_FILE:-}
 x-api: &api
   image: ${EDITOR_API_IMAGE:-zoj-editor-api:v1}
   build: ..
@@ -45,6 +46,7 @@ x-api: &api
     EDITOR_ZOJ_PUBLIC_ORIGIN: ${EDITOR_ZOJ_PUBLIC_ORIGIN:-https://zoj.kr}
   volumes: &data-volumes
     - ${EDITOR_STORAGE_ROOT:-/srv/zoj-editor}/data:/data
+    # Public CA certificates for private HTTPS services.
     - ${EDITOR_STORAGE_ROOT:-/srv/zoj-editor}/certs:/certs:ro
   depends_on:
     db:
