@@ -55,7 +55,7 @@ def received(user: User = Depends(current_user), db: Session = Depends(session_d
     rows = db.scalars(select(WorkspaceInvitation).where(WorkspaceInvitation.email == user.email.lower(),
         WorkspaceInvitation.status == "pending", WorkspaceInvitation.expires_at > now()).order_by(WorkspaceInvitation.created_at.desc())).all()
     return [{"id": r.id, "workspace_id": r.workspace_id, "folder_name": db.get(Folder, r.workspace_id).name,
-             "role": r.role, "permissions": sorted(grants(r, folder=True)), "inviter": db.get(User, r.inviter_id).display_name, "expires_at": r.expires_at} for r in rows]
+             "role": r.role, "permissions": sorted(grants(r, folder=True)), "inviter": db.get(User, r.inviter_id).public_display_name, "expires_at": r.expires_at} for r in rows]
 
 
 def invitation_for_user(db, user, invitation_id):
@@ -108,7 +108,7 @@ def members(workspace_id: str, user: User = Depends(current_user), db: Session =
     allowed = grants(actor, folder=True)
     return {"role": role, "permissions": sorted(allowed), "members": [{"user_id": ident, "role": grant,
         "permissions": sorted(grants(row or "OWNER", folder=True)),
-        "display_name": db.get(User, ident).display_name, "handle": db.get(User, ident).public_handle} for ident, grant, row in rows],
+        "display_name": db.get(User, ident).public_display_name, "handle": db.get(User, ident).public_handle} for ident, grant, row in rows],
         "invitations": [{"id": r.id, "email": r.email, "role": r.role, "permissions": sorted(grants(r, folder=True)), "expires_at": r.expires_at}
             for r in db.scalars(select(WorkspaceInvitation).where(WorkspaceInvitation.workspace_id == workspace_id,
             WorkspaceInvitation.status == "pending", WorkspaceInvitation.expires_at > now()))] if "manage_access" in allowed else []}

@@ -20,4 +20,4 @@ def page_length():
 
 
 def actor_json(user):
-    return {"id": user.id, "display_name": user.display_name, "handle": user.public_handle} if user else None
+    return {"id": user.id, "display_name": user.public_display_name, "handle": user.public_handle} if user else None

@@ -9,6 +9,8 @@ import subprocess
 import threading
 from types import SimpleNamespace
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 import pytest
 
 from app.deployment import schema_plan
@@ -263,6 +265,12 @@ def test_online_schema_policy_requires_exact_reviewed_file(tmp_path):
     path.write_text('destructive = True\n')
     with pytest.raises(RuntimeError, match='compatibility review'):
         schema_plan(scripts, ['old'], {'new': digest})
+
+
+def test_sso_profile_schema_matches_deployment_review():
+    scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
+    assert schema_plan(scripts, ["f1439c8e620a"]) == ("f1439c8e620a", "79a2f3335120", True)
+    assert schema_plan(scripts, ["79a2f3335120"]) == ("79a2f3335120", "79a2f3335120", False)
 
 
 def test_schema_policy_rejects_uninitialized_or_branched_database():

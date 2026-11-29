@@ -424,7 +424,7 @@ def list_jobs(problem_id: str, user: User = Depends(current_user), db: Session =
     query = select(Job, JobApplication, User, JobDiscard).join(User, User.id == Job.user_id).outerjoin(JobApplication,
         (JobApplication.job_id == Job.id) & (JobApplication.user_id == user.id))
     query = query.outerjoin(JobDiscard, (JobDiscard.job_id == Job.id) & (JobDiscard.user_id == user.id))
-    query = query.options(load_only(User.id, User.display_name, User.handle, User.sso_handle))
+    query = query.options(load_only(User.id, User.display_name, User.handle, User.sso_handle, User.sso_display_name))
     query = query.options(load_only(Job.id, Job.problem_id, Job.user_id, Job.kind, Job.status, Job.document_hash, Job.workspace_version,
             Job.revision, Job.options, Job.created_at, Job.started_at, Job.finished_at, Job.result))
     query = query.where(Job.problem_id == problem_id)
@@ -492,7 +492,7 @@ def list_comments(problem_id: str, job_id: str, user: User = Depends(current_use
     job = db.get(Job, job_id)
     if not job or job.problem_id != problem_id:
         fail("not_found", "실행 기록을 찾을 수 없습니다.", 404)
-    rows = db.execute(select(JobComment, User.display_name).join(User, User.id == JobComment.user_id)
+    rows = db.execute(select(JobComment, User.public_display_name).join(User, User.id == JobComment.user_id)
                       .where(JobComment.job_id == job_id).order_by(JobComment.created_at, JobComment.id).limit(1000))
     return [{"id": note.id, "author": name, "content": note.content, "created_at": note.created_at} for note, name in rows]
 
@@ -512,7 +512,7 @@ def add_comment(problem_id: str, job_id: str, values: InvocationComment, user: U
     row = JobComment(job_id=job_id, user_id=user.id, content=values.content.strip())
     db.add(row)
     db.commit()
-    return {"id": row.id, "author": user.display_name, "content": row.content, "created_at": row.created_at}
+    return {"id": row.id, "author": user.public_display_name, "content": row.content, "created_at": row.created_at}
 
 
 class ApplyResults(Strict):

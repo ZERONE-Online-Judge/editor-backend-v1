@@ -1,4 +1,4 @@
-"""Keep common SSO handles separate from legacy Editor aliases."""
+"""Store the shared SSO profile alongside the legacy Editor profile."""
 
 from alembic import op
 import sqlalchemy as sa
@@ -11,15 +11,9 @@ depends_on = None
 
 def upgrade():
     op.add_column("users", sa.Column("sso_handle", sa.String(40), nullable=True))
-    # SQLite already accepts strings of any length in a VARCHAR column.
-    if op.get_context().dialect.name != "sqlite":
-        op.alter_column("users", "display_name", existing_type=sa.String(80),
-                        type_=sa.String(120), existing_nullable=False)
+    op.add_column("users", sa.Column("sso_display_name", sa.String(120), nullable=True))
 
 
 def downgrade():
-    if op.get_context().dialect.name != "sqlite":
-        op.execute("UPDATE users SET display_name = substr(display_name, 1, 80) WHERE length(display_name) > 80")
-        op.alter_column("users", "display_name", existing_type=sa.String(120),
-                        type_=sa.String(80), existing_nullable=False)
+    op.drop_column("users", "sso_display_name")
     op.drop_column("users", "sso_handle")

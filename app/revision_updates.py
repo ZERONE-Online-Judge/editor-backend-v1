@@ -22,7 +22,7 @@ def viewer_id(request):
 def revision_status(problem_id, user_id):
     with SessionLocal() as db:
         direct = exists(select(Access.problem_id).where(Access.problem_id == Problem.id, Access.user_id == user_id))
-        row = db.execute(select(Problem.revision, Revision.message, Revision.created_at, User.display_name)
+        row = db.execute(select(Problem.revision, Revision.message, Revision.created_at, User.public_display_name.label("display_name"))
             .select_from(Problem)
             .outerjoin(Revision, (Revision.problem_id == Problem.id) & (Revision.number == Problem.revision))
             .outerjoin(User, User.id == Revision.author_id)

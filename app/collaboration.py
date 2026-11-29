@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api", tags=["collaboration"])
 def accesses(problem_id: str, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
     authorize(db, problem_id, user, permission="manage_access")
     rows = db.scalars(select(Access).where(Access.problem_id == problem_id)).all()
-    return [{"user_id": a.user_id, "handle": db.get(User, a.user_id).public_handle, "display_name": db.get(User, a.user_id).display_name, "role": a.role, "reviewer": a.reviewer, "translator": a.translator, "permissions": sorted(grants(a))} for a in rows]
+    return [{"user_id": a.user_id, "handle": db.get(User, a.user_id).public_handle, "display_name": db.get(User, a.user_id).public_display_name, "role": a.role, "reviewer": a.reviewer, "translator": a.translator, "permissions": sorted(grants(a))} for a in rows]
 
 
 class SetAccess(Strict):
@@ -107,7 +107,7 @@ def issues(problem_id: str, user: User = Depends(current_user), db: Session = De
 
 def issue_json(db, row):
     return {"id": row.id, "title": row.title, "content": row.content, "kind": row.kind, "status": row.status,
-            "author": db.get(User, row.author_id).display_name,
+            "author": db.get(User, row.author_id).public_display_name,
             "assignee": db.get(User, row.assignee_id).public_handle if row.assignee_id else "", "comments": row.comments,
             "created_at": row.created_at, "updated_at": row.updated_at}
 
@@ -178,7 +178,7 @@ def update_issue(problem_id: str, issue_id: str, values: IssueUpdate, user: User
             row.assignee_id = target
     if not values.comment.strip() and not changes:
         fail("empty_change", "댓글이나 변경사항이 필요합니다.")
-    row.comments = [*row.comments, {"author": user.display_name, "content": values.comment, "changes": changes, "created_at": now()}]
+    row.comments = [*row.comments, {"author": user.public_display_name, "content": values.comment, "changes": changes, "created_at": now()}]
     row.updated_at = now()
     db.commit()
     return issue_json(db, row)

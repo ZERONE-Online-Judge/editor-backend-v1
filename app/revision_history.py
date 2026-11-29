@@ -151,7 +151,7 @@ def revision_preview(problem_id: str, from_revision: int = Query(ge=-1), to_revi
     before = db.get(Revision, (problem_id, from_revision)) if from_revision >= 0 else None
     if not after or (from_revision >= 0 and not before):
         fail("not_found", "리비전을 찾을 수 없습니다.", 404)
-    commits_query = (select(Revision.number, Revision.message, Revision.minor, Revision.created_at, User.display_name.label("author"))
+    commits_query = (select(Revision.number, Revision.message, Revision.minor, Revision.created_at, User.public_display_name.label("author"))
                      .join(User, User.id == Revision.author_id)
                      .where(Revision.problem_id == problem_id, Revision.number > from_revision, Revision.number <= target)
                      .order_by(Revision.number.desc()))
@@ -178,7 +178,7 @@ def folder_revisions(folder_id: str, page: int = Query(default=1, ge=1, le=10000
         ids |= frontier
     previous = aliased(Revision)
     query = (select(Revision, previous.document.label("before"), Problem.slug, Problem.document["info"]["name"].as_string().label("problem_name"),
-                    SharedPlacement.folder_id, User.display_name.label("author"))
+                    SharedPlacement.folder_id, User.public_display_name.label("author"))
              .join(Problem, Problem.id == Revision.problem_id)
              .join(SharedPlacement, SharedPlacement.problem_id == Problem.id)
              .join(User, User.id == Revision.author_id)

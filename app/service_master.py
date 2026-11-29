@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/service-master", tags=["service master"],
 
 def person(user):
     return {"id": user.id, "email": user.email, "handle": user.public_handle,
-            "display_name": user.display_name} if user else None
+            "display_name": user.public_display_name} if user else None
 
 
 def activity_query():
@@ -52,7 +52,7 @@ def metadata_query():
         Problem.id, Problem.slug, Problem.document["info"]["name"].as_string().label("name"),
         Problem.deleted, Problem.created_at, Problem.updated_at, Problem.revision,
         owner.id.label("owner_id"), owner.email.label("owner_email"),
-        owner.public_handle.label("owner_handle"), owner.display_name.label("owner_name"),
+        owner.public_handle.label("owner_handle"), owner.public_display_name.label("owner_name"),
         activity.c.at.label("last_activity_at"), activity.c.kind.label("last_activity_type"),
         activity.c.actor_id.label("last_actor_id"),
     ).join(owner, owner.id == Problem.owner_id).join(activity, activity.c.problem_id == Problem.id)
@@ -144,7 +144,7 @@ def problem_detail(problem_id: str, db: Session = Depends(session_dependency)):
               for editor in editors[problem_id]]
     actors.sort(key=lambda actor: (actor["role"] != "OWNER", actor["user"]["display_name"].lower(), actor["user"]["id"]))
     commit = db.execute(select(Revision.number, Revision.created_at, User.id, User.email,
-        User.public_handle.label("public_handle"), User.display_name).join(User, User.id == Revision.author_id)
+        User.public_handle.label("public_handle"), User.public_display_name.label("public_display_name")).join(User, User.id == Revision.author_id)
         .where(Revision.problem_id == problem_id).order_by(Revision.number.desc()).limit(1)).one_or_none()
     return {"problem": items[0], "editors": actors,
         "last_commit": {"number": commit.number, "created_at": commit.created_at,

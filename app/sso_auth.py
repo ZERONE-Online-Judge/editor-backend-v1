@@ -113,7 +113,7 @@ def session(request):
 
 
 def current_user(request, db):
-    return sync_user(db, session(request), include_handle=True)
+    return sync_user(db, session(request), sso_profile=True)
 
 
 def find_account(identifier):

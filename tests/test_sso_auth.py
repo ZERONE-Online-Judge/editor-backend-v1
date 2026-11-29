@@ -85,13 +85,14 @@ def test_login_redirect_preserves_editor_path_without_credentials(client, centra
     assert client.get("/api/auth/config").json()["mode"] == "sso"
 
 
-def test_new_session_reuses_project_owner_and_leaves_legacy_aliases(problem, owner, clients, request):
+def test_new_session_reuses_project_owner_and_leaves_legacy_aliases(problem, owner, clients, request, monkeypatch):
     unrelated = clients("7ranger")
     central = request.getfixturevalue("central")
-    name = "긴" * 90
+    name = "긴" * 120
     central["identity"]["display_name"] = name
     with SessionLocal() as db:
         local_id = db.get(Problem, problem).owner_id
+        legacy_name = db.get(User, local_id).display_name
 
     assert owner.get("/api/auth/me").status_code == 401
     assert unrelated.get("/api/auth/me").status_code == 401
@@ -105,11 +106,20 @@ def test_new_session_reuses_project_owner_and_leaves_legacy_aliases(problem, own
         "email": "author@example.com", "display_name": name,
         "handle": "7ranger", "is_service_master": True,
     }
-    assert owner.get(f"/api/problems/{problem}").json()["problem"]["role"] == "OWNER"
+    project = owner.get(f"/api/problems/{problem}").json()["problem"]
+    assert project["role"] == "OWNER"
+    assert project["owner_name"] == name
     assert owner.get("/api/service-master/problems").status_code == 200
     with SessionLocal() as db:
-        assert db.get(User, local_id).handle == "author"
+        linked = db.get(User, local_id)
+        assert linked.handle == "author"
+        assert linked.display_name == legacy_name
+        assert linked.sso_display_name == name
+        assert db.scalar(select(User.public_display_name).where(User.id == local_id)) == name
         assert db.scalar(select(User).where(User.handle == "7ranger")).central_account_id is None
+        monkeypatch.setattr(get_settings(), "auth_mode", "zoj")
+        assert linked.public_display_name == legacy_name
+        assert db.scalar(select(User.public_display_name).where(User.id == local_id)) == legacy_name
 
 
 def test_identity_does_not_reassign_a_differently_linked_account(client, central):

@@ -23,10 +23,10 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)
     email: Mapped[str] = mapped_column(String(254), unique=True)
     handle: Mapped[str] = mapped_column(String(40), unique=True)
-    # SQLite keeps the existing annotation and does not enforce its length.
-    display_name: Mapped[str] = mapped_column(String(120).with_variant(String(80), "sqlite"))
+    display_name: Mapped[str] = mapped_column(String(80))
     central_account_id: Mapped[str | None] = mapped_column(String(36),nullable=True,unique=True,index=True)
     sso_handle: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    sso_display_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[int] = mapped_column(default=now)
 
     @hybrid_property
@@ -40,6 +40,18 @@ class User(Base):
         if get_settings().auth_mode == "sso":
             return func.coalesce(cls.sso_handle, "")
         return cls.handle
+
+    @hybrid_property
+    def public_display_name(self):
+        if get_settings().auth_mode == "sso" and self.sso_display_name is not None:
+            return self.sso_display_name
+        return self.display_name
+
+    @public_display_name.expression
+    def public_display_name(cls):
+        if get_settings().auth_mode == "sso":
+            return func.coalesce(cls.sso_display_name, cls.display_name)
+        return cls.display_name
 
 
 class LoginCode(Base):

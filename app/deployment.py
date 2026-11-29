@@ -12,7 +12,10 @@ from .db import engine
 # An online migration requires a reviewed exact file digest. Only additive,
 # backward-compatible changes may be listed; destructive changes need a separate
 # maintenance deployment. Never downgrade a shared production database.
-ONLINE_MIGRATIONS: dict[str, str] = {}
+ONLINE_MIGRATIONS: dict[str, str] = {
+    # Two nullable profile columns. Legacy API and worker writes stay valid.
+    "79a2f3335120": "201e2821dbf056c5829733754f5393c68b31388adc3d27580576beabe4ac8405",
+}
 
 
 def schema_plan(scripts, current, approved=ONLINE_MIGRATIONS):

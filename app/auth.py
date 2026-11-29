@@ -64,7 +64,7 @@ def current_user(request: Request):
 
 
 def user_json(user):
-    return {"id": user.id, "account_id":user.central_account_id,"email": user.email, "handle": user.public_handle, "display_name": user.display_name,
+    return {"id": user.id, "account_id":user.central_account_id,"email": user.email, "handle": user.public_handle, "display_name": user.public_display_name,
             "is_service_master": get_settings().auth_mode != "local" and getattr(user, "is_service_master", False) is True}
 
 
@@ -258,7 +258,7 @@ def update_profile(values: Profile,request: Request,user: User = Depends(current
                           "display_name": values.display_name, "handle": values.handle.lower()}))
         if result["account_id"] != user.central_account_id:
             fail("authentication_required", "계정을 다시 확인해 주세요.", 401)
-        return user_json(sync_user(db, result, include_handle=True))
+        return user_json(sync_user(db, result, sso_profile=True))
     if db.scalar(select(User).where(User.handle == values.handle, User.id != user.id)):
         fail("handle_taken", "이미 사용 중인 아이디입니다.")
     if get_settings().auth_mode=='zoj':

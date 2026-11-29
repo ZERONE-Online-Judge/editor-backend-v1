@@ -178,9 +178,13 @@ def linked_user(db, identity):
     return user
 
 
-def sync_user(db, identity, *, include_handle=False):
+def sync_user(db, identity, *, sso_profile=False):
     email, account_id = identity["email"].lower(), identity["account_id"]
-    display_name = identity["display_name"] if include_handle else identity["display_name"][:80]
+    display_name = identity["display_name"]
+    profile = (
+        {"sso_handle": identity["handle"], "sso_display_name": display_name}
+        if sso_profile else {"display_name": display_name[:80]}
+    )
     user = linked_user(db, identity)
     changed = False
     if not user:
@@ -188,24 +192,14 @@ def sync_user(db, identity, *, include_handle=False):
             email=email,
             central_account_id=account_id,
             handle="editor-" + uuid4().hex[:10],
-            display_name=display_name,
+            display_name=display_name[:80],
         )
         db.add(user)
         changed = True
-    if (
-        user.central_account_id != account_id
-        or user.email != email
-        or user.display_name != display_name
-    ):
-        user.central_account_id, user.email, user.display_name = (
-            account_id,
-            email,
-            display_name,
-        )
-        changed = True
-    if include_handle and user.sso_handle != identity["handle"]:
-        user.sso_handle = identity["handle"]
-        changed = True
+    for field, value in {"central_account_id": account_id, "email": email, **profile}.items():
+        if getattr(user, field) != value:
+            setattr(user, field, value)
+            changed = True
     if changed:
         try:
             db.commit()
@@ -217,7 +211,7 @@ def sync_user(db, identity, *, include_handle=False):
                     User.central_account_id == account_id, User.email == email
                 )
             )
-            if not user or (include_handle and user.sso_handle != identity["handle"]):
+            if not user or (sso_profile and any(getattr(user, field) != value for field, value in profile.items())):
                 fail(
                     "account_link_conflict",
                     "계정 연결 상태를 관리자에게 확인해 주세요.",
