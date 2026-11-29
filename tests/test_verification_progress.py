@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app import core_judge
 from app import judge_bridge as bridge
 from app.db import SessionLocal
 from app.storage import put_blob, read_blob
@@ -134,6 +135,49 @@ def test_legacy_aggregate_without_case_results_cannot_fabricate_full_acceptance(
     monkeypatch.setattr(bridge, 'remote', lambda *args, **kwargs: response)
     with pytest.raises(bridge.SandboxError, match='전체 테스트의 개별 결과'):
         bridge.verify_solution(pipeline, SimpleNamespace(email='author@example.com'), 'main.cpp', threading.Event())
+
+
+@pytest.mark.parametrize(('status', 'indices', 'external', 'explicit', 'expected'), [
+    ('accepted', [1, 2, 3], False, None, 'AC'),
+    ('wrong_answer', [1, 2, 3], True, None, 'WA'),
+    ('accepted', [1, 3], True, None, 'incomplete'),
+    ('accepted', [], False, None, 'incomplete'),
+    ('accepted', [1, 2, 3], False, False, 'incomplete'),
+    ('accepted', [1, 1, 3], False, None, 'duplicate'),
+    ('compile_error', [], False, None, 'CE'),
+    ('system_error', [], False, None, 'JUDGE_ERROR'),
+])
+def test_core_uses_exact_case_evidence_for_full_suite(problem, tmp_path, monkeypatch, status, indices, external, explicit, expected):
+    pipeline = fixture_data(problem, tmp_path, 'WA' if status == 'wrong_answer' else 'MA')
+    response = record(status, failure=2 if status == 'wrong_answer' else None)
+    result = response.pop('result')
+    result.pop('full_suite_complete')
+    result['testcase_results'] = [result['testcase_results'][index - 1] for index in indices]
+    if explicit is not None:
+        result['full_suite_complete'] = explicit
+    response.update(status='failed' if status == 'system_error' else 'completed',
+                    execution_revision='common-agent', result_available=external)
+    if not external and response['status'] == 'completed':
+        response['result'] = result
+    calls = []
+
+    def request(method, path, **kwargs):
+        calls.append((method, path))
+        return {'result': result} if path.endswith('/result') else response
+
+    monkeypatch.setattr(core_judge, 'enabled', lambda: True)
+    monkeypatch.setattr(core_judge, 'request', request)
+    user = SimpleNamespace(email='fixture@example.test')
+    if expected in {'incomplete', 'duplicate'}:
+        message = '전체 테스트의 개별 결과' if expected == 'incomplete' else '개별 테스트 결과가 요청 범위'
+        with pytest.raises(SandboxError, match=message):
+            bridge.verify_solution(pipeline, user, 'main.cpp', threading.Event())
+    else:
+        verified = bridge.verify_solution(pipeline, user, 'main.cpp', threading.Event())
+        assert verified['complete'] is (expected in {'AC', 'WA'})
+        assert verified['matched'] is (expected in {'AC', 'WA'})
+        assert expected in {case['verdict'] for case in verified['cases']}
+    assert external is any(path.endswith('/result') for _, path in calls)
 
 
 def test_one_incomplete_set_keeps_later_sets_results_without_claiming_completion(problem, tmp_path, monkeypatch):

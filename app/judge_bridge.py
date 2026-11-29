@@ -230,6 +230,7 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
     run_id = None
     done = False
     attempted = False
+    common = core_judge.enabled()
     def check():
         pipeline.sandbox.check_cancelled()
         if cancellation.is_set():
@@ -242,7 +243,7 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
     try:
         check()
         attempted = True
-        if core_judge.enabled():
+        if common:
             run = request_with_retry(core_judge.snapshot_submit, path, check=check)
         else:
             run = request("POST", endpoint, path, digest)
@@ -258,7 +259,7 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
             if getattr(pipeline, "verification", None):
                 pipeline.verification.batch(name, set_name, observed_cases(pipeline, user, set_name, tests, run))
             time.sleep(1)
-            if core_judge.enabled():
+            if common:
                 run = core_judge.verification_run(request_with_retry(core_judge.job, run_id, check=check))
             else:
                 run = request("GET", "/api/editor/judge/runs/" + run_id, timeout=15)
@@ -267,16 +268,24 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
             raise SandboxError("ZOJ 채점기가 최종 판정을 반환하지 않았습니다.")
         done = True
         rows = observed_cases(pipeline, user, set_name, tests, run)
+        result = run["result"]
+        if common and "full_suite_complete" not in result:
+            # Core stores individual case evidence. observed_cases has already
+            # checked that every returned index is unique and was requested.
+            result = {**result, "full_suite_complete": (
+                run["status"] not in {"compile_error", "system_error", "cancelled"}
+                and len(rows) == len(tests)
+            )}
         return {"id": run_id, "testset": set_name, "status": run["status"], "node_name": run.get("node_name"),
                 "agent_version": run.get("agent_version"), "runtime_revision": run["runtime_revision"],
-                "testcase_count": len(tests), **run["result"], "cases": rows}
+                "testcase_count": len(tests), **result, "cases": rows}
     finally:
         if path:
             path.unlink(missing_ok=True)
         if attempted and not done:
             try:
                 endpoint = "/api/editor/judge/runs/" + run_id if run_id else "/api/editor/judge/run-operations/" + path.stem
-                if core_judge.enabled():
+                if common:
                     core_judge.cancel(run_id or path.name.split(".", 1)[0])
                 else:
                     remote("DELETE", endpoint, user, timeout=15)
