@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app import sso_auth
 from app.auth_preflight import main as auth_preflight
 from app.config import get_settings
-from app.db import Access, Issue, Job, Problem, SessionLocal, User, now
+from app.db import Access, Folder, Issue, Job, Problem, Revision, SessionLocal, User, now
 
 SECRET = "test-independent-editor-service-key"
 TOKEN = "opaque-test-identity-cookie"
@@ -129,6 +129,46 @@ def test_new_session_reuses_project_owner_and_leaves_legacy_aliases(problem, own
         assert db.scalar(select(User.public_display_name).where(User.id == local_id)) == legacy_name
 
 
+def test_warm_sso_session_refreshes_temporary_id_without_relinking_user(problem, owner, clients, request):
+    folder = owner.post("/api/folders", json={"name": "기존 폴더"}).json()["id"]
+    clients("reviewer")
+    accesses = f"/api/problems/{problem}/accesses"
+    assert owner.put(accesses, json={"login": "reviewer", "role": "READ"}).status_code == 200
+    temporary_handle = "editor-0000000001"
+    registered_handle = "code.maker"
+    with SessionLocal.begin() as db:
+        user_id = db.get(Problem, problem).owner_id
+        db.get(User, user_id).handle = temporary_handle
+        shadow = User(email="shadow@example.com", handle=registered_handle, display_name="다른 계정")
+        db.add(shadow)
+        db.flush()
+        shadow_id = shadow.id
+    assert owner.get("/api/auth/me").json()["handle"] == temporary_handle
+
+    central = request.getfixturevalue("central")
+    central["identity"]["handle"] = None
+    owner.cookies.set(sso_auth.COOKIE, TOKEN)
+    assert owner.get("/api/auth/me").json()["handle"] == ""
+
+    central["identity"]["handle"] = registered_handle
+    profile = owner.get("/api/auth/me").json()
+    assert profile["handle"] == registered_handle
+    assert profile["id"] == user_id
+    assert profile["account_id"] == central["identity"]["account_id"]
+    assert owner.get(f"/api/problems/{problem}").json()["problem"]["owner"] == registered_handle
+
+    # An older request may still hold the pre-enrollment SSO profile.
+    central["identity"]["handle"] = None
+    assert owner.get("/api/auth/me").json()["handle"] == registered_handle
+    with SessionLocal() as db:
+        assert db.get(User, user_id).handle == temporary_handle
+        assert db.get(User, shadow_id).central_account_id is None
+        assert db.get(Problem, problem).owner_id == user_id
+        assert db.get(Revision, (problem, 0)).author_id == user_id
+        assert db.get(Folder, folder).user_id == user_id
+        assert db.scalar(select(Access).where(Access.problem_id == problem, Access.role == "READ"))
+
+
 def test_issue_comments_keep_text_without_exposing_old_names_or_author_ids(problem, owner, request):
     base = f"/api/problems/{problem}/issues"
     issue = owner.post(base, json={"title": "검수 의견", "content": "재현 조건"}).json()
@@ -198,10 +238,11 @@ def test_identity_does_not_reassign_a_differently_linked_account(client, central
 def test_identity_profile_and_logout_follow_central_account(client, central):
     client.cookies.set(sso_auth.COOKIE, TOKEN)
     assert client.get("/api/auth/me").status_code == 200
-    profile = client.patch("/api/auth/profile", json={"display_name": "바뀐 이름", "handle": "Another"})
+    profile = client.patch("/api/auth/profile", json={"display_name": "바뀐 이름", "handle": "Another.Name"})
     assert profile.status_code == 200
     assert profile.json()["display_name"] == "바뀐 이름"
     assert profile.json()["handle"] == central["identity"]["handle"]
+    assert ("profile", {"session_token": TOKEN, "display_name": "바뀐 이름", "handle": "another.name"}) in central["calls"]
     logout = client.post("/api/auth/logout")
     assert logout.status_code == 200
     assert f"{sso_auth.COOKIE}=" in logout.headers["set-cookie"]
@@ -260,3 +301,35 @@ def test_sharing_resolves_common_id_and_preserves_existing_grants(problem, owner
     assert owner.put(endpoint, json={"user_id": unregistered_id, "role": "NONE"}).status_code == 200
     with SessionLocal() as db:
         assert db.get(Access, (problem, unregistered_id)) is None
+
+
+def test_dotted_id_refreshes_linked_collaborator_and_resolves_invite(problem, owner, clients, request):
+    clients("reviewer")
+    folder = owner.post("/api/shared-folders", json={"name": "공유 폴더"}).json()["id"]
+    central = request.getfixturevalue("central")
+    reviewer = account("reviewer@example.com", ".reviewer")
+    central["accounts"].append(reviewer)
+    with SessionLocal.begin() as db:
+        member = db.scalar(select(User).where(User.email == reviewer["email"]))
+        member.central_account_id = reviewer["account_id"]
+        member_id = member.id
+
+    owner.cookies.set(sso_auth.COOKIE, TOKEN)
+    accesses = f"/api/problems/{problem}/accesses"
+    assert owner.put(accesses, json={"login": "@.Reviewer", "role": "WRITE"}).status_code == 200
+    access = next(item for item in owner.get(accesses).json() if item["user_id"] == member_id)
+    assert access["handle"] == access["display_name"] == ".reviewer"
+    assert owner.put(accesses, json={"login": "reviewer"}).status_code == 404
+    issue = owner.post(f"/api/problems/{problem}/issues",
+                       json={"title": "검수", "content": "검수 조건", "assignee": "@.Reviewer"})
+    assert issue.status_code == 201, issue.text
+    assert issue.json()["assignee"] == ".reviewer"
+
+    invite = owner.post(f"/api/shared-folders/{folder}/invitations", json={"login": "@.Reviewer"})
+    assert invite.status_code == 201, invite.text
+    pending = owner.get(f"/api/shared-folders/{folder}/members").json()["invitations"]
+    assert pending[0]["email"] == reviewer["email"]
+    assert ("accounts/by-handle", {"handle": ".reviewer"}) in central["calls"]
+    with SessionLocal() as db:
+        member = db.get(User, member_id)
+        assert (member.handle, member.sso_handle) == ("reviewer", ".reviewer")

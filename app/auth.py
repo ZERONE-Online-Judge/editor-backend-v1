@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import smtplib
 import ssl
@@ -9,7 +10,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request, Response, HTTPException
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
-from pydantic import EmailStr, Field
+from pydantic import EmailStr, Field, field_validator
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -21,6 +22,7 @@ from .auth_redirect import require_central_login
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 COOKIE = "editor_session"
+LOCAL_HANDLE_PATTERN = r"^[a-zA-Z][a-zA-Z0-9_-]{2,39}$"
 
 
 def digest(value):
@@ -246,7 +248,19 @@ def logout(request: Request, response: Response, db: Session = Depends(session_d
 
 class Profile(Strict):
     display_name: str = Field(min_length=1, max_length=80)
-    handle: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{2,39}$")
+    handle: str = Field(min_length=3, max_length=40)
+
+    @field_validator("handle")
+    @classmethod
+    def account_handle(cls, value):
+        if get_settings().auth_mode == "sso":
+            from .sso_auth import HANDLE_PATTERN
+            pattern, value = HANDLE_PATTERN, value.lower()
+        else:
+            pattern = LOCAL_HANDLE_PATTERN
+        if not re.fullmatch(pattern, value):
+            raise ValueError("올바른 형식의 아이디를 입력하세요.")
+        return value
 
 
 @router.patch("/profile")
@@ -255,7 +269,7 @@ def update_profile(values: Profile,request: Request,user: User = Depends(current
         from .sso_auth import call, identity, session_token
         from .shared_auth import sync_user
         result = identity(call("profile", {"session_token": session_token(request),
-                          "display_name": values.display_name, "handle": values.handle.lower()}))
+                          "display_name": values.display_name, "handle": values.handle}))
         if result["account_id"] != user.central_account_id:
             fail("authentication_required", "계정을 다시 확인해 주세요.", 401)
         return user_json(sync_user(db, result, sso_profile=True))

@@ -181,10 +181,12 @@ def linked_user(db, identity):
 def sync_user(db, identity, *, sso_profile=False):
     email, account_id = identity["email"].lower(), identity["account_id"]
     display_name = identity["display_name"]
-    profile = (
-        {"sso_handle": identity["handle"], "sso_display_name": display_name}
-        if sso_profile else {"display_name": display_name[:80]}
-    )
+    profile = {"sso_display_name": display_name} if sso_profile else {"display_name": display_name[:80]}
+    if sso_profile and identity["handle"]:
+        # The immutable SSO ID replaces the public alias. A request that began
+        # before enrollment can finish after one that already stored the ID.
+        # The unique local handle remains available to legacy Editor logins.
+        profile["sso_handle"] = identity["handle"]
     user = linked_user(db, identity)
     changed = False
     if not user:

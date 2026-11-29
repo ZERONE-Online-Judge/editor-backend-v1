@@ -17,7 +17,8 @@ from .shared_auth import domain, linked_user, sync_user
 
 COOKIE = "zoj_identity"
 MAX_RESPONSE_BYTES = 65536
-HANDLE_PATTERN = r"^[a-z0-9][a-z0-9_]{2,23}$"
+# The directory must continue recognizing IDs registered before the new format.
+HANDLE_PATTERN = r"^(?:[a-z0-9_.]{4,16}|[a-z0-9][a-z0-9_]{2,23})$"
 
 
 class Identity(BaseModel):
@@ -117,7 +118,7 @@ def current_user(request, db):
 
 
 def find_account(identifier):
-    identifier = identifier.lower()
+    identifier = identifier.strip().removeprefix("@").lower()
     field = "email" if "@" in identifier else "handle"
     if field == "handle" and not re.fullmatch(HANDLE_PATTERN, identifier):
         return None
@@ -130,7 +131,14 @@ def find_account(identifier):
 
 
 def local_member(db, target):
-    return linked_user(db, target) if target else None
+    if not target:
+        return None
+    member = linked_user(db, target)
+    if member and member.central_account_id == target["account_id"] and target["handle"]:
+        # Share the authorized caller's transaction. A failed grant must not
+        # make changes to another member or create a second local identity.
+        member.sso_handle = target["handle"]
+    return member
 
 
 async def session_events(request, session_id):

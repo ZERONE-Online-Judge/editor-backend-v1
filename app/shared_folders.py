@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from pydantic import Field, field_validator, model_validator
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
-from .auth import current_user
+from .auth import LOCAL_HANDLE_PATTERN, current_user
 from .config import get_settings
 from .db import Folder, SharedWorkspace, WorkspaceMember, WorkspaceInvitation, User, now, uid, session_dependency
 from .domain import fail
@@ -143,7 +143,7 @@ class Invite(Strict):
             return value.lower()
         handle = value.removeprefix("@")
         use_sso = get_settings().auth_mode == "sso"
-        pattern = sso_auth.HANDLE_PATTERN if use_sso else r"[a-zA-Z][a-zA-Z0-9_-]{2,39}"
+        pattern = sso_auth.HANDLE_PATTERN if use_sso else LOCAL_HANDLE_PATTERN
         candidate = handle.lower() if use_sso else handle
         if not re.fullmatch(pattern, candidate):
             raise ValueError("이메일 또는 @아이디를 입력하세요.")
