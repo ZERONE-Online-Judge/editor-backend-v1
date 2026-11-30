@@ -1,7 +1,7 @@
 from pydantic import SecretStr
 
 from app.config import get_settings
-from app.db import Job, Problem, SessionLocal
+from app.db import Job, Problem, SessionLocal, User
 
 
 PREFIX = "/api/internal/core-admin"
@@ -51,3 +51,54 @@ def test_core_bridge_keeps_existing_editor_metadata_and_job_projection(client, p
     for payload in (response.text, projects.text, history.text, detail.text):
         assert TOKEN not in payload
         assert "fixture-source-should-not-expose" not in payload
+
+
+def test_core_user_activity_uses_exact_identity_and_only_bounded_metadata(client, problem, monkeypatch):
+    monkeypatch.setattr(get_settings(), "core_admin_token", SecretStr(TOKEN))
+    core_id = "66872f1c-a5de-42e6-87c0-c7af8cae5a37"
+    unknown_id = "f92d5369-7c4c-42f6-bf45-dc8255bce4b4"
+    other_core_id = "43b2599f-a64d-49ad-adc0-aa628c12e84b"
+    with SessionLocal.begin() as db:
+        project = db.get(Problem, problem)
+        owner = db.get(User, project.owner_id)
+        owner.central_account_id = core_id
+        legacy = User(email="Legacy@example.com", display_name="Legacy", handle="legacy")
+        other = User(
+            email="other@example.com", display_name="Other", handle="other", central_account_id=other_core_id,
+        )
+        db.add_all([legacy, other])
+        db.flush()
+        for index, actor in enumerate([owner] * 27 + [legacy, other]):
+            db.add(Job(
+                id=f"{index:032x}", user_id=actor.id, problem_id=problem, kind="verify", status="completed",
+                created_at=100 + index // 2, document={"loaded_source": "must-not-leave-editor"},
+                document_hash="0" * 64, workspace_version=1, revision=0, result={"hidden": "private-job-output"},
+                lease="must-not-leave-editor",
+            ))
+
+    path = PREFIX + "/user-activity"
+    query = {"account_id": core_id, "email": "LEGACY@EXAMPLE.COM"}
+    assert client.get(path, params=query).status_code == 401
+    assert client.get(path, headers=AUTH, params={**query, "account_id": "invalid"}).status_code == 422
+    response = client.get(path, headers=AUTH, params=query)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    entries = response.json()["data"]
+    assert [entry["id"] for entry in entries] == [f"{index:032x}" for index in range(26, 1, -1)]
+    assert entries[0] == {
+        "id": f"{26:032x}", "action": "verify", "occurred_at": 113, "context": "두 수의 합",
+    }
+    for forbidden in ("must-not-leave-editor", "private-job-output", TOKEN):
+        assert forbidden not in response.text
+
+    def requested(email):
+        return client.get(path, headers=AUTH, params={"account_id": unknown_id, "email": email}).json()
+
+    assert requested("LEGACY@EXAMPLE.COM") == {"data": [{
+        "id": f"{27:032x}", "action": "verify", "occurred_at": 113, "context": "두 수의 합",
+    }]}
+    assert requested("other@example.com") == {"data": []}
+    assert requested("legac@example.com") == {"data": []}
+    with SessionLocal.begin() as db:
+        db.add(User(email="legacy@example.com", display_name="Duplicate", handle="duplicate"))
+    assert requested("LEGACY@EXAMPLE.COM") == {"data": []}

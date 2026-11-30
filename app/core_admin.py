@@ -3,9 +3,11 @@
 import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import EmailStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -109,6 +111,37 @@ def overview(db: Annotated[Session, Depends(session_dependency)], days: Annotate
     }
     return {"data": {"service": "editor", "generated_at": now.isoformat(), "window_days": days,
                      "summary": summary, "breakdowns": breakdowns, "series": series, "recent": recent}}
+
+
+@router.get("/user-activity")
+def user_activity(
+    db: Annotated[Session, Depends(session_dependency)],
+    account_id: UUID,
+    email: EmailStr,
+):
+    user_id = db.scalar(select(User.id).where(User.central_account_id == str(account_id)))
+    if user_id is None:
+        legacy = db.execute(
+            select(User.id, User.central_account_id)
+            .where(func.lower(User.email) == email.lower())
+            .limit(2)
+        ).all()
+        if len(legacy) != 1 or legacy[0].central_account_id is not None:
+            return {"data": []}
+        user_id = legacy[0].id
+
+    rows = db.execute(
+        select(Job.id, Job.kind, Job.created_at, Problem.document["info"]["name"].as_string(), Problem.slug)
+        .join(Problem, Problem.id == Job.problem_id)
+        .where(Job.user_id == user_id)
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .limit(25)
+    )
+    return {"data": [
+        {"id": ident, "action": kind, "occurred_at": created_at,
+         "context": admin_job_history.safe_text(name or slug, 120)}
+        for ident, kind, created_at, name, slug in rows
+    ]}
 
 
 # Reuse the existing inventory and job-history projections. The dedicated
