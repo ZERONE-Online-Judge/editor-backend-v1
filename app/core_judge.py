@@ -22,7 +22,7 @@ def request(method, path, *, package=None, payload=None, timeout=120, raw=False)
     try:
         verify = (ssl.create_default_context(cafile=settings.core_judge_ca_file)
                   if settings.core_judge_ca_file else True)
-        with httpx.Client(timeout=httpx.Timeout(timeout, connect=5), verify=verify,
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(timeout, 5)), verify=verify,
                           trust_env=False, follow_redirects=False) as client:
             if package is not None:
                 with package.open("rb") as source:
@@ -36,6 +36,8 @@ def request(method, path, *, package=None, payload=None, timeout=120, raw=False)
         if response.status_code == 204:
             return None
         value = response.json()
+        if not raw and not isinstance(value, dict):
+            raise ValueError("Invalid Core Judge response envelope")
         return value if raw else value["data"]
     except (OSError, httpx.HTTPError, KeyError, ValueError) as error:
         raise HTTPException(503, {"message": "공용 채점기에 연결할 수 없습니다."}) from error

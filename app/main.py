@@ -4,12 +4,13 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from . import shared_folders, auth, collaboration, downloads, jobs, problems, packages, folders, zoj, library, revision_updates, revision_history, blob_text_formats
 from .config import get_settings
-from . import core_admin, judge_bridge
+from . import core_admin, judge_bridge, public_judge_status
 from .db import Base, engine
 
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.public_judge_status = public_judge_status.PublicJudgeStatus()
     if get_settings().env != "production":
         Base.metadata.create_all(engine)
     yield
@@ -70,6 +71,7 @@ app.include_router(packages.router)
 app.include_router(zoj.router)
 app.include_router(library.router)
 app.include_router(judge_bridge.router)
+app.include_router(public_judge_status.router)
 from . import service_master
 app.include_router(service_master.router)
 from . import admin_job_history
