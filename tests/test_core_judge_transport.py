@@ -1,6 +1,9 @@
 from contextlib import contextmanager
+from json import loads
 import ssl
+import threading
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import certifi
 import httpx
@@ -10,6 +13,9 @@ from pydantic import ValidationError
 
 from app import core_judge, judge_bridge
 from app.config import Settings
+from app.db import SessionLocal, User
+from app.pipeline import Pipeline
+from test_judge_bridge import fixture_data, record
 
 
 @pytest.mark.parametrize("ca_file", ["", certifi.where()])
@@ -100,7 +106,80 @@ def test_common_snapshots_keep_verdict_and_reference_bytes(monkeypatch, tmp_path
         return next(replies)
     monkeypatch.setattr(core_judge, "request", request)
     result = core_judge.snapshot_submit(path)
-    assert calls[0] == ("POST", "/snapshots/operation", {"package": path})
+    assert calls[0] == ("POST", "/snapshots/operation", {"package": path, "actor_account_id": None})
     assert calls[-1][:2] == ("GET", "/jobs/operation/result")
     assert result["status"] == "accepted" and result["runtime_revision"] == "core-test"
     assert result["result"]["testcase_results"][0]["output_size"] == 2
+
+
+@pytest.mark.parametrize("account_id", [None, "0915bde0-302b-4a47-b8f5-b9aa3c2eee38"])
+def test_editor_job_requester_is_private_core_submission_metadata(problem, monkeypatch, tmp_path, account_id):
+    settings = Settings(
+        _env_file=None,
+        auth_mode="local",
+        core_judge_api_url="https://core.test/api",
+        core_judge_token="editor-test-token-not-a-live-credential",
+    )
+    monkeypatch.setattr(core_judge, "get_settings", lambda: settings)
+    fixture = fixture_data(problem, tmp_path)
+    with SessionLocal() as db:
+        requester = User(
+            email="requester@example.test", handle="requester",
+            display_name="Job requester", central_account_id=account_id,
+        )
+        db.add(requester)
+        db.flush()
+        assert fixture.job.user_id != requester.id
+        fixture.job.user_id = requester.id
+        db.commit()
+    fixture.job.document = fixture.doc
+    fixture.job.options.update(execution_transport="agent", execution_backend="zoj",
+                               reference_output_protocol="editor-reference-output-v1")
+    calls = []
+
+    def request(method, url, *, headers, content=None, json=None):
+        path = httpx.URL(url).path.removeprefix("/api/judge/v1/editor")
+        assert headers["Authorization"] == "Bearer " + settings.core_judge_token.get_secret_value()
+        calls.append((method, path, headers.get("X-ZOJ-Actor-Account-Id")))
+        if content is not None:
+            with ZipFile(content) as zip_file:
+                manifest = loads(zip_file.read("manifest.json"))
+            assert "actor_account_id" not in manifest and "requester@example.test" not in repr(manifest)
+        if path.startswith("/artifacts/"):
+            return httpx.Response(204)
+        if path == "/jobs":
+            assert set(json) == {"id", "assignment", "required_capabilities", "queue"}
+            assert set(json["assignment"]["submission"]) == {"submission_id", "submission_kind"}
+            return httpx.Response(200, json={"data": {
+                "id": json["id"], "status": "completed",
+                "result": {"status": "ok", "exit_code": 0, "cpu_ms": 17, "wall_ms": 21,
+                           "memory_kb": 5000, "stderr": "", "output_base64": "Mwo=", "artifacts": {}},
+            }})
+        assert path.startswith("/snapshots/")
+        verdict = record(run_id=path.rsplit("/", 1)[-1])
+        verdict.update(status="completed", execution_revision="core-test")
+        return httpx.Response(200, json={"data": verdict})
+
+    @contextmanager
+    def client(**_options):
+        yield SimpleNamespace(request=request)
+
+    monkeypatch.setattr(core_judge.httpx, "Client", client)
+    pipeline = Pipeline(fixture.job, lambda _: None, lambda: None)
+    try:
+        folder = pipeline.sandbox.new_folder()
+        (folder / "sum.py").write_text("print(3)")
+        assert pipeline.sandbox.execute(folder, ["python3", "sum.py"])["output"] == b"3\n"
+        runs = judge_bridge.run_batch(
+            pipeline, SimpleNamespace(email="different-user@example.test"), "main.cpp", "tests",
+            fixture.result["testsets"]["tests"], 0, threading.Event(),
+        )
+        assert runs["status"] == "accepted"
+        assert calls == [
+            ("PUT", calls[0][1], None),
+            ("POST", "/jobs", account_id),
+            ("POST", "/snapshots/" + runs["id"], account_id),
+        ]
+        assert calls[0][1].startswith("/artifacts/")
+    finally:
+        pipeline.sandbox.close()

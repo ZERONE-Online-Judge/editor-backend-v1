@@ -244,7 +244,8 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
         check()
         attempted = True
         if common:
-            run = request_with_retry(core_judge.snapshot_submit, path, check=check)
+            run = request_with_retry(core_judge.snapshot_submit, path,
+                                     actor_account_id=getattr(pipeline, "actor_account_id", None), check=check)
         else:
             run = request("POST", endpoint, path, digest)
         run_id = run["id"]

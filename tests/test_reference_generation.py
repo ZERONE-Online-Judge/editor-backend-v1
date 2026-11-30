@@ -33,6 +33,7 @@ def test_online_execution_never_falls_back_to_editor_local_runtime(monkeypatch):
 @pytest.mark.parametrize('verdict,truncated,missing', [('AC',False,False),('TLE',False,False),('AC',True,False),('AC',False,True)])
 def test_reference_requires_full_output_and_preserves_native_verdict(problem,tmp_path,monkeypatch,verdict,truncated,missing):
     p = fixture_data(problem,tmp_path)
+    p.actor_account_id = '0915bde0-302b-4a47-b8f5-b9aa3c2eee38'
     p.blob = lambda content: save(p.job.problem_id, content)
     sha = p.blob(b'3\n')
     p.stress_judge_budget = threading.BoundedSemaphore(1)
@@ -40,6 +41,7 @@ def test_reference_requires_full_output_and_preserves_native_verdict(problem,tmp
     p.publish = lambda _: None
     def batch(proxy,identity,name,set_name,tests,attempt,cancel):
         assert proxy.reference_output and proxy.doc is p.doc and proxy.job is p.job
+        assert proxy.actor_account_id == p.actor_account_id
         assert tests[0]['input_sha'] == p.blob(b'1 2\n')
         return {'id':'run','status':'accepted' if verdict=='AC' else 'time_limit_exceeded',
                 'node_name':'agent1','cases':[{'verdict':verdict,'actual_sha':None if missing else sha,

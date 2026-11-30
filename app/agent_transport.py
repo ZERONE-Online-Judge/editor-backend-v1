@@ -35,7 +35,8 @@ class AgentTransport:
             attempted = True
             if common:
                 task = request_with_retry(core_judge.task_submit, path, digest, value["operation_id"], runtime,
-                                          value["job_kind"], check=sandbox.check_cancelled)
+                                          value["job_kind"], actor_account_id=self.context.get("actor_account_id"),
+                                          check=sandbox.check_cancelled)
             else:
                 task = request_with_retry(remote, "POST", "/api/editor/judge/tasks", self.user, path, digest,
                                           check=sandbox.check_cancelled)

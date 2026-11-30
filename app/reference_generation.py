@@ -18,7 +18,8 @@ def run(pipeline, name, content):
             raise SandboxError("실행 요청 계정을 찾을 수 없습니다.")
         identity = SimpleNamespace(email=user.email)
     proxy = SimpleNamespace(job=pipeline.job, doc=pipeline.doc, sandbox=pipeline.sandbox,
-                            blob=pipeline.blob, event=pipeline.event, reference_output=True)
+                            blob=pipeline.blob, event=pipeline.event, reference_output=True,
+                            actor_account_id=getattr(pipeline, "actor_account_id", None))
     test = {"index": 1, "input_sha": pipeline.blob(content), "answer_sha": pipeline.blob(b""), "group": ""}
     pipeline.event(f"ZOJ 채점기로 Main 정답 생성 · {name}")
     while not pipeline.stress_judge_budget.acquire(timeout=.2):

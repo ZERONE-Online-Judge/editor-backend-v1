@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import ssl
+from uuid import UUID
 
 import httpx
 from fastapi import HTTPException
@@ -13,11 +14,17 @@ def enabled():
     return bool(getattr(get_settings(), "core_judge_api_url", ""))
 
 
-def request(method, path, *, package=None, payload=None, timeout=120, raw=False):
+def request(method, path, *, package=None, payload=None, timeout=120, raw=False, actor_account_id=None):
     settings = get_settings()
     if not enabled() or not settings.core_judge_token:
         raise HTTPException(503, {"message": "공용 채점 연결이 설정되지 않았습니다."})
     headers = {"Authorization": f"Bearer {settings.core_judge_token.get_secret_value()}"}
+    if actor_account_id:
+        try:
+            headers["X-ZOJ-Actor-Account-Id"] = str(UUID(actor_account_id))
+        except ValueError:
+            # A missing account link must not prevent the job from running.
+            pass
     url = settings.core_judge_api_url.rstrip("/") + "/judge/v1/editor" + path
     try:
         verify = (ssl.create_default_context(cafile=settings.core_judge_ca_file)
@@ -43,9 +50,9 @@ def request(method, path, *, package=None, payload=None, timeout=120, raw=False)
         raise HTTPException(503, {"message": "공용 채점기에 연결할 수 없습니다."}) from error
 
 
-def task_submit(path, digest, operation_id, runtime, kind):
+def task_submit(path, digest, operation_id, runtime, kind, *, actor_account_id=None):
     request("PUT", "/artifacts/" + digest, package=path, raw=True)
-    return request("POST", "/jobs", payload={
+    return request("POST", "/jobs", actor_account_id=actor_account_id, payload={
         "id": operation_id,
         "assignment": {"task_type": "editor-execute-v1", "submission": {"submission_id": operation_id,
                         "submission_kind": "editor_execution"}, "input_url": "artifact://" + digest,
@@ -66,8 +73,9 @@ def cancel(job_id):
     request("DELETE", "/jobs/" + job_id, timeout=15)
 
 
-def snapshot_submit(path):
-    value = request("POST", "/snapshots/" + path.name.split(".", 1)[0], package=path)
+def snapshot_submit(path, *, actor_account_id=None):
+    value = request("POST", "/snapshots/" + path.name.split(".", 1)[0],
+                    package=path, actor_account_id=actor_account_id)
     if value.get("result") is None and value.get("result_available"):
         value = job(value["id"])
     return verification_run(value)

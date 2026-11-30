@@ -31,7 +31,10 @@ class Pipeline:
             user = db.get(User, job.user_id)
             if not user:
                 raise SandboxError("실행 요청 계정을 찾을 수 없습니다.")
-            context = {"email": user.email, "job_kind": job.kind, "runtime_revision": job.options.get("execution_revision", "editor-agent-v1")}
+            self.actor_account_id = user.central_account_id
+            context = {"email": user.email, "job_kind": job.kind,
+                       "runtime_revision": job.options.get("execution_revision", "editor-agent-v1"),
+                       "actor_account_id": self.actor_account_id}
         self.parallelism = min(get_settings().test_parallelism, get_settings().execution_concurrency)
         self.program_lock = threading.RLock()
         self.blob_lock = threading.Lock()
