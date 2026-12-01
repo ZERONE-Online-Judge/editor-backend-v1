@@ -48,7 +48,7 @@ def central(monkeypatch):
         values = json.loads(request.content)
         state["calls"].append((action, values))
         if state["error"]:
-            return httpx.Response(401, json={"error": {"code": state["error"]}})
+            return httpx.Response(401, json={"error": {"code": state["error"], **state.get("error_fields", {})}})
         if action == "logout":
             assert values == {"session_token": TOKEN}
             state["active"] = False
@@ -316,6 +316,39 @@ def test_revocation_stream_uses_service_introspection(central, monkeypatch):
     monkeypatch.setattr(sso_auth.asyncio, "sleep", wait)
     assert asyncio.run(read()) == ["event: session_revoked\ndata: {}\n\n"]
     assert central["calls"] == [(f"sessions/{SESSION_ID}/introspect", {})]
+
+
+def test_existing_identity_loses_master_access_and_receives_suspension_reason(client, central, monkeypatch):
+    reason = "계정 확인 필요\n고객지원으로 문의해 주세요."
+    client.cookies.set(sso_auth.COOKIE, TOKEN)
+    assert client.get("/api/service-master/problems").status_code == 200
+    central["identity"]["is_service_master"] = False
+    assert client.get("/api/service-master/problems").status_code == 403
+
+    central["error"] = "account_suspended"
+    central["error_fields"] = {"details": {"reason": reason}}
+    response = client.get("/api/auth/me")
+    assert response.status_code == 401
+    assert response.json()["error"] == {
+        "code": "account_suspended", "message": "계정이 정지되었습니다.", "details": {"reason": reason},
+    }
+
+    async def connected():
+        return False
+
+    async def wait(_):
+        return None
+
+    async def read():
+        request = SimpleNamespace(is_disconnected=connected)
+        return [message async for message in sso_auth.session_events(request, SESSION_ID)]
+
+    monkeypatch.setattr(sso_auth.asyncio, "sleep", wait)
+    events = asyncio.run(read())
+    assert len(events) == 1
+    name, payload = events[0].splitlines()[:2]
+    assert name == "event: session_revoked"
+    assert json.loads(payload.removeprefix("data: ")) == {"code": "account_suspended", "reason": reason}
 
 
 def test_sharing_resolves_common_id_and_preserves_existing_grants(problem, owner, clients, request):

@@ -83,6 +83,11 @@ def call(action: str, values: dict) -> dict:
             fail("shared_auth_configuration", "ZOJ SSO 연결 설정을 확인해 주세요.", 503)
         if code == 401 and name == "authentication_required":
             fail("authentication_required", "로그인이 필요합니다.", 401)
+        if code == 401 and name == "account_suspended":
+            details = error.get("details")
+            reason = details.get("reason") if isinstance(details, dict) else None
+            fail("account_suspended", "계정이 정지되었습니다.", 401,
+                 details={"reason": reason} if isinstance(reason, str) else {})
         if code == 401:
             fail("shared_auth_configuration", "ZOJ SSO 연결 설정을 확인해 주세요.", 503)
         if code in {404, 409, 422, 429}:
@@ -155,6 +160,12 @@ async def session_events(request, session_id):
             await run_in_threadpool(call, f"sessions/{session_id}/introspect", {})
         except HTTPException as error:
             if error.status_code == 401:
-                yield "event: session_revoked\ndata: {}\n\n"
+                data = {}
+                details = error.detail if isinstance(error.detail, dict) else {}
+                if details.get("code") == "account_suspended":
+                    suspension = details.get("details")
+                    reason = suspension.get("reason") if isinstance(suspension, dict) else None
+                    data = {"code": "account_suspended", **({"reason": reason} if isinstance(reason, str) else {})}
+                yield f"event: session_revoked\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
             return
         yield ": connected\n\n"
