@@ -32,6 +32,16 @@ def saved_package(problem, owner, languages=None, default='korean'):
         return job.id, get_settings().data_dir/'packages'/(job.id+'.zip')
 
 
+def test_zoj_package_enforces_editor_individual_file_limit(owner, problem, monkeypatch):
+    from app import zoj_package
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "max_upload_bytes", 1024**2)
+    monkeypatch.setattr(zoj_package, "read_blob", lambda _: b"x" * (settings.max_upload_bytes + 1))
+    with pytest.raises(ValueError, match="1MiB"):
+        saved_package(problem, owner)
+
+
 def test_all_authored_languages_are_visible_in_native_zoj_fields(owner, problem):
     from app.schema import Statement
     languages = {

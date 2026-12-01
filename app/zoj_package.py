@@ -9,6 +9,7 @@ import zipfile
 from datetime import datetime, timezone
 from .config import get_settings
 from .domain import fail, references, expanded_tests
+from .file_limits import MAX_ZOJ_ARCHIVE_BYTES, file_limit_message
 from .schema import Document
 from .storage import put_blob, read_blob
 from .sandbox import VENDOR
@@ -85,6 +86,7 @@ def check_compatibility(doc, options):
 
 def build_zoj_package(job, testsets):
     check_compatibility(job.document, job.options)
+    settings = get_settings()
     selected = selected_testsets(job.document, job.options, "package") if job.options.get("testsets") is not None else [job.options["testset"]]
     if any(name not in testsets for name in selected):
         raise ValueError("선택한 테스트 세트의 준비 결과가 없습니다.")
@@ -94,7 +96,7 @@ def build_zoj_package(job, testsets):
     for name, tests in testsets.items():
         doc["testsets"][name]["script"] = ""
         doc["testsets"][name]["tests"] = {str(t["index"]): {k: v for k, v in t.items() if k in {"index", "input_sha", "answer_sha", "command", "group", "points", "description", "sample", "statement_input", "statement_output", "verify_statement_io"}} for t in tests}
-    destination = get_settings().data_dir / "packages" / (job.id + ".zip")
+    destination = settings.data_dir / "packages" / (job.id + ".zip")
     destination.parent.mkdir(parents=True, exist_ok=True)
     manifest = {"format": "zoj-problem", "version": 1, "problem": {}, "assets": [], "testcase_sets": [], "files": []}
     mappings = {}
@@ -110,7 +112,9 @@ def build_zoj_package(job, testsets):
             if sha in mappings:
                 return mappings[sha]
             total += len(content)
-            if len(content) > 256 * 1048576 or total > 2 * 1024**3 or len(manifest["files"]) >= 19998:
+            if len(content) > settings.max_upload_bytes:
+                raise ValueError(file_limit_message(settings.max_upload_bytes))
+            if total > 2 * 1024**3 or len(manifest["files"]) >= 19998:
                 raise ValueError("ZOJ 패키지의 파일 크기·개수 한도를 초과했습니다.")
             archive.writestr(path, content)
             manifest["files"].append({"path": path, "size": len(content), "sha256": sha})
@@ -184,8 +188,8 @@ def build_zoj_package(job, testsets):
         snapshot = {"format": "zoj-editor-source-v1", "verified": bool(job.options["verify"]), "document": doc, "source_document": job.document,
                     "revision": job.revision, "document_hash": job.document_hash, "blobs": dict(mappings)}
         encoded_snapshot = json.dumps(snapshot, ensure_ascii=False).encode()
-        if len(encoded_snapshot) > get_settings().max_upload_bytes:
-            raise ValueError(f"Editor 작업 자료가 개별 파일 {get_settings().max_upload_bytes / 1024**2:g}MiB 한도를 초과했습니다.")
+        if len(encoded_snapshot) > settings.max_upload_bytes:
+            raise ValueError(f"Editor 작업 자료가 개별 파일 {settings.max_upload_bytes / 1024**2:g}MiB 한도를 초과했습니다.")
         # The snapshot includes editorials and solution metadata; it is never a
         # public statement attachment, even when some statements are published.
         asset("editor-project.json", encoded_snapshot, "package-files/package-resource")
@@ -218,12 +222,16 @@ def build_zoj_package(job, testsets):
         if len(encoded) > 8 * 1048576 or total + len(encoded) > 2 * 1024**3:
             raise ValueError("ZOJ 문제 메타데이터의 크기 한도를 초과했습니다.")
         archive.writestr("manifest.json", encoded)
-    if destination.stat().st_size > get_settings().max_archive_bytes:
+    size = destination.stat().st_size
+    limit = min(settings.max_archive_bytes, MAX_ZOJ_ARCHIVE_BYTES)
+    if size > limit:
         destination.unlink()
         from .packages import archive_limit_message
-        raise ValueError(archive_limit_message(get_settings().max_archive_bytes))
-    return {"filename": job.problem_id[:8] + f"-r{job.revision}.zoj.zip", "format": "zoj", "size": destination.stat().st_size,
-        "verified": bool(job.options["verify"]), "sha256": hashlib.sha256(destination.read_bytes()).hexdigest(),
+        raise ValueError(archive_limit_message(limit))
+    with destination.open("rb") as source:
+        checksum = hashlib.file_digest(source, "sha256").hexdigest()
+    return {"filename": job.problem_id[:8] + f"-r{job.revision}.zoj.zip", "format": "zoj", "size": size,
+        "verified": bool(job.options["verify"]), "sha256": checksum,
         "testset": job.options["testset"], "testsets": selected, "statement_language": job.options["statement_language"]}
 
 

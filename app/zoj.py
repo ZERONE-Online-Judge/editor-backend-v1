@@ -16,6 +16,7 @@ from .auth import current_user
 from .config import get_settings
 from .db import Job, Publication, User, WorkingCopy, session_dependency
 from .domain import authorize, document_hash, fail
+from .file_limits import MAX_ZOJ_ARCHIVE_BYTES
 from .schema import Strict
 from .pagination import actor_json, page_rows, page_number, page_length
 
@@ -34,8 +35,10 @@ def signed_headers(method, path, email, body_sha):
         "X-Editor-Content-Sha256": body_sha, "X-Editor-Signature": signature, "Content-Type": "application/zip"}
 
 
-def remote(method, path, user, package=None, sha=None, *, timeout=120):
+def remote(method, path, user, package=None, sha=None, *, timeout=None):
     settings = get_settings()
+    if timeout is None:
+        timeout = 300 if package is not None else 120
     headers = signed_headers(method, path, user.email, sha or hashlib.sha256(b"").hexdigest())
     target = settings.zoj_api_url.rstrip("/") + path.removeprefix("/api")
     context = ssl.create_default_context(cafile=str(settings.zoj_ca_file)) if settings.zoj_ca_file else True
@@ -122,8 +125,12 @@ def verified_package(problem_id, job_id, user, db):
         fail("stale_package", "문제가 변경되었습니다. 커밋 후 ZOJ 패키지를 다시 만드세요.", 409)
     require_transfer_copy(problem, user, db)
     path = get_settings().data_dir / "packages" / (job.id + ".zip")
-    if not path.is_file() or path.stat().st_size > get_settings().max_archive_bytes:
+    if not path.is_file():
         fail("zoj_package_missing", "보관된 패키지를 찾을 수 없습니다. 다시 생성하세요.", 409)
+    limit = min(get_settings().max_archive_bytes, MAX_ZOJ_ARCHIVE_BYTES)
+    if path.stat().st_size > limit:
+        from .packages import archive_limit_message
+        fail("zoj_package_too_large", archive_limit_message(limit), 413)
     digest = hashlib.sha256()
     with path.open("rb") as source:
         while chunk := source.read(1048576):
