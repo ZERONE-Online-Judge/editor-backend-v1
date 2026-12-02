@@ -10,6 +10,7 @@ from app import zoj
 from app import zoj_problems
 from app.config import get_settings
 from app.db import Job, SessionLocal
+from app.file_limits import MAX_ZOJ_ARCHIVE_BYTES
 from test_zoj import saved_package
 
 
@@ -48,20 +49,27 @@ def test_problems_bridge_rejects_missing_or_reused_service_keys():
             production_bridge(**changes)
 
 
-def test_problems_publication_limit_is_checked_before_transfer(owner, problem, monkeypatch):
+@pytest.mark.parametrize("size", [512 * 1024**2 + 1, MAX_ZOJ_ARCHIVE_BYTES - 1, MAX_ZOJ_ARCHIVE_BYTES])
+def test_problems_publication_accepts_verified_packages_through_editor_limit(owner, problem, monkeypatch, size):
     monkeypatch.setattr(get_settings(), "problems_api_url", "https://problems-api.example.test/api")
-    size = zoj_problems.MAX_PROBLEMS_PACKAGE_BYTES + 1
     path = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=size))
     monkeypatch.setattr(zoj_problems, "verified_package", lambda *args: (SimpleNamespace(revision=0), path, "digest"))
     transferred = []
     monkeypatch.setattr(zoj_problems, "remote", lambda *args, **kwargs: transferred.append(args) or {"status": "pending"})
     endpoint = f"/api/problems/{problem}/zoj-problems-publications"
-    response = owner.post(endpoint, json={"job_id": "a" * 32})
-    assert response.status_code == 413 and response.json()["error"]["code"] == "problems_package_too_large"
-    assert "512MiB" in response.json()["error"]["message"] and not transferred
-    size = zoj_problems.MAX_PROBLEMS_PACKAGE_BYTES
     assert owner.post(endpoint, json={"job_id": "a" * 32}).status_code == 200
     assert len(transferred) == 1
+
+
+def test_problems_publication_rejects_above_editor_archive_limit_before_transfer(owner, problem, monkeypatch):
+    monkeypatch.setattr(get_settings(), "problems_api_url", "https://problems-api.example.test/api")
+    path = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=MAX_ZOJ_ARCHIVE_BYTES + 1))
+    monkeypatch.setattr(zoj_problems, "verified_package", lambda *args: (SimpleNamespace(revision=0), path, "digest"))
+    transferred = []
+    monkeypatch.setattr(zoj_problems, "remote", lambda *args, **kwargs: transferred.append(args) or {"status": "pending"})
+    response = owner.post(f"/api/problems/{problem}/zoj-problems-publications", json={"job_id": "a" * 32})
+    assert response.status_code == 413 and response.json()["error"]["code"] == "problems_package_too_large"
+    assert "2GiB" in response.json()["error"]["message"] and not transferred
 
 
 def test_editor_requests_review_with_signed_verified_zip(owner, problem, monkeypatch):
