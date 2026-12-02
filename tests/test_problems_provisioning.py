@@ -111,3 +111,41 @@ def test_absent_staging_is_a_noop_for_all_existing_deployments(provision):
     original = environment.read_text()
     assert call(provision, "stage").returncode == 0
     assert environment.read_text() == original and not receipt.exists()
+
+
+def test_unrelated_unquoted_spaces_and_json_are_preserved_verbatim(provision):
+    environment, _, _ = provision
+    retained = (
+        'EDITOR_SERVICE_DISPLAY_NAME=ZOJ Editor production platform\n'
+        'EDITOR_PUBLIC_SETTINGS={"label": "production editor", "workers": 2}\n'
+        'EDITOR_UNRELATED_VALUE=multiple unquoted words # keep this comment\n'
+    )
+    environment.write_text(environment.read_text() + retained)
+    original = environment.read_text()
+    result = call(provision, "stage")
+    assert result.returncode == 0, result.stderr
+    assert retained in environment.read_text()
+    assert SECRET not in result.stdout + result.stderr
+    assert call(provision, "rollback").returncode == 0
+    assert environment.read_text() == original
+
+
+def test_duplicate_existing_credential_keys_still_fail_without_mutation(provision):
+    environment, source, receipt = provision
+    environment.write_text(environment.read_text() + 'EDITOR_SSO_CLIENT_SECRET=another-credential-value\n')
+    original = environment.read_text()
+    result = call(provision, "stage")
+    assert result.returncode != 0
+    assert environment.read_text() == original and source.exists() and not receipt.exists()
+    assert 'duplicate keys' in result.stderr
+
+
+def test_quoted_and_unquoted_existing_credentials_are_checked_for_key_reuse(provision):
+    environment, source, receipt = provision
+    for value in (SECRET, "'" + SECRET + "'", '"' + SECRET + '"'):
+        original = 'EDITOR_SSO_CLIENT_SECRET=' + value + '\n'
+        environment.write_text(original)
+        result = call(provision, "stage")
+        assert result.returncode != 0
+        assert environment.read_text() == original and source.exists() and not receipt.exists()
+        assert 'must not reuse' in result.stderr and SECRET not in result.stderr

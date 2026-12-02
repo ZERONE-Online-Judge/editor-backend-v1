@@ -44,6 +44,29 @@ def values(content):
     return result
 
 
+def existing_secrets(content):
+    """Inspect only credentials; unrelated deployment settings remain opaque."""
+    result = {}
+    for line in content.splitlines():
+        match = KEY.match(line)
+        if match is None or match[1] not in SECRETS:
+            continue
+        key = match[1]
+        if key in result:
+            raise ValueError("Existing Editor credentials contain duplicate keys")
+        raw = line[match.end():].strip()
+        if raw.startswith(("'", '"')):
+            parsed = shlex.split(raw, comments=True)
+            if len(parsed) > 1:
+                raise ValueError("An existing Editor credential has an invalid value")
+            result[key] = parsed[0] if parsed else ""
+        else:
+            # Compose dotenv values may contain unquoted spaces. No shell expansion
+            # is performed, and a comment starts only after whitespace.
+            result[key] = re.split(r"\s+#", raw, maxsplit=1)[0].rstrip()
+    return result
+
+
 def validate(updates, original):
     if not REQUIRED <= updates.keys() or updates.keys() - FIELDS:
         raise ValueError("Only the dedicated Problems bridge fields can be staged")
@@ -63,7 +86,7 @@ def validate(updates, original):
     secret = updates[PREFIX + "BRIDGE_SECRET"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret):
         raise ValueError("Use an independent Problems bridge key of at least 32 characters")
-    existing = values(original)
+    existing = existing_secrets(original)
     if secret in (existing.get(key) for key in SECRETS):
         raise ValueError("The Problems bridge must not reuse another service key")
     return updates
