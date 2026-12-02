@@ -87,7 +87,7 @@ def test_editor_requests_review_with_signed_verified_zip(owner, problem, monkeyp
         methods.append(request.method)
         assert request.url.host == "problems-api.example.test"
         target = request.url.raw_path.decode()
-        assert target == "/api/editor/problems/publication-requests?source_problem_id=" + problem + (
+        assert target == request.url.path + "?source_problem_id=" + problem + (
             "&source_revision=0" if request.method == "POST" else "")
         body = request.read()
         assert body == (package if request.method == "POST" else b"")
@@ -99,6 +99,10 @@ def test_editor_requests_review_with_signed_verified_zip(owner, problem, monkeyp
         canonical = "\n".join(["zoj-editor-problems-v1", request.method, target, headers["x-editor-timestamp"],
             headers["x-editor-nonce"], identity, digest])
         assert headers["x-editor-signature"] == hmac.new(secret.encode(), canonical.encode(), "sha256").hexdigest()
+        if request.url.path == "/api/editor/problems/publication-updates":
+            assert request.method == "GET"
+            return httpx.Response(200, json={"data": {"requests": [], "targets": []}})
+        assert request.url.path == "/api/editor/problems/publication-requests"
         return httpx.Response(200, json={"data": publication if request.method == "POST" else {"requests": [publication]}})
 
     client = httpx.Client
@@ -107,8 +111,65 @@ def test_editor_requests_review_with_signed_verified_zip(owner, problem, monkeyp
     response = owner.post(endpoint, json={"job_id": job_id})
     assert response.status_code == 200, response.text
     assert response.json() == publication
-    assert owner.get(endpoint).json() == {"configured": True, "public_origin": "https://problems.zoj.kr", "requests": [publication]}
-    assert methods == ["POST", "GET"]
+    assert owner.get(endpoint).json() == {"configured": True, "public_origin": "https://problems.zoj.kr", "requests": [publication], "targets": []}
+    assert methods == ["POST", "GET", "GET"]
+
+
+@pytest.mark.parametrize("target", [17, "17"])
+def test_editor_sends_an_explicit_versioned_update_with_the_verified_zip(owner, problem, monkeypatch, target):
+    job_id, path = saved_package(problem, owner)
+    settings = get_settings()
+    secret = "problems-update-fixture-distinct-service-secret"
+    monkeypatch.setattr(settings, "problems_api_url", "https://problems-api.example.test/api")
+    monkeypatch.setattr(settings, "problems_bridge_secret", SecretStr(secret))
+    seen = []
+
+    def receive(request):
+        seen.append(request)
+        assert request.url.raw_path.decode() == ("/api/editor/problems/publication-updates?source_problem_id=" + problem
+            + "&source_revision=0&target_problem_id=17&expected_revision=3")
+        assert request.read() == path.read_bytes()
+        assert request.extensions["timeout"]["read"] == 300 and request.extensions["timeout"]["connect"] == 5
+        digest = hashlib.sha256(request.content).hexdigest()
+        canonical = "\n".join(["zoj-editor-problems-v1", "POST", request.url.raw_path.decode(),
+            request.headers["x-editor-timestamp"], request.headers["x-editor-nonce"], request.headers["x-editor-identity"], digest])
+        assert request.headers["x-editor-signature"] == hmac.new(secret.encode(), canonical.encode(), "sha256").hexdigest()
+        return httpx.Response(202, json={"data": {"id": "update-request", "status": "pending", "request_kind": "update"}})
+
+    client = httpx.Client
+    monkeypatch.setattr(zoj.httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(receive), **kwargs))
+    response = owner.post(f"/api/problems/{problem}/zoj-problems-publications",
+        json={"job_id": job_id, "target_problem_id": target, "expected_revision": 3})
+    assert response.status_code == 200, response.text
+    assert response.json()["request_kind"] == "update" and len(seen) == 1
+
+
+@pytest.mark.parametrize("target", [
+    {"target_problem_id": 17}, {"expected_revision": 3},
+    {"target_problem_id": True, "expected_revision": 3}, {"target_problem_id": 1.5, "expected_revision": 3},
+    {"target_problem_id": 0, "expected_revision": 3}, {"target_problem_id": 17, "expected_revision": 0},
+    {"target_problem_id": 17, "expected_revision": True}, {"target_problem_id": "../17", "expected_revision": 3},
+])
+def test_editor_rejects_incomplete_or_invalid_update_targets_before_transfer(owner, problem, monkeypatch, target):
+    called = []
+    monkeypatch.setattr(zoj_problems, "verified_package", lambda *args: called.append(args))
+    response = owner.post(f"/api/problems/{problem}/zoj-problems-publications", json={"job_id": "a" * 32, **target})
+    assert response.status_code == 422 and not called
+
+
+def test_editor_combines_publication_history_update_history_and_targets(owner, problem, monkeypatch):
+    monkeypatch.setattr(get_settings(), "problems_api_url", "https://problems-api.example.test/api")
+    old = {"id": "17", "status": "approved"}
+    update = {"id": "b" * 32, "request_kind": "update", "status": "pending"}
+    target = {"id": "17", "title": "Public", "revision": 3, "source_kind": "contest", "editor_project_id": None}
+    def remote(method, path, user, **kwargs):
+        assert method == "GET" and kwargs == {"timeout": 15, "purpose": zoj.PROBLEMS_BRIDGE_PURPOSE}
+        assert path.endswith("source_problem_id=" + problem)
+        return {"requests": [update], "targets": [target]} if path.startswith(zoj_problems.update_bridge_path) else {"requests": [old]}
+    monkeypatch.setattr(zoj_problems, "remote", remote)
+    response = owner.get(f"/api/problems/{problem}/zoj-problems-publications")
+    assert response.status_code == 200
+    assert response.json()["requests"] == [old, update] and response.json()["targets"] == [target]
 
 
 def test_editor_blocks_unauthorized_or_unverified_publication(owner, clients, problem, monkeypatch):

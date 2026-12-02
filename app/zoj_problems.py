@@ -2,7 +2,7 @@
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Path
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from .auth import current_user
@@ -15,11 +15,29 @@ from .zoj import PROBLEMS_BRIDGE_PURPOSE, remote, verified_package
 
 router = APIRouter(prefix="/api/problems", tags=["ZOJ Problems publication"])
 bridge_path = "/api/editor/problems/publication-requests"
+update_bridge_path = "/api/editor/problems/publication-updates"
 problem_id_pattern = r"^[a-f0-9]{32}$"
 
 
 class PublicationRequest(Strict):
     job_id: str = Field(pattern=problem_id_pattern)
+    target_problem_id: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
+    expected_revision: int | None = Field(default=None, ge=1, le=2**31 - 1, strict=True)
+
+    @field_validator("target_problem_id", mode="before")
+    @classmethod
+    def target_id(cls, value):
+        # Public Problems IDs are strings in catalog responses. Accept that
+        # representation as well as integers without accepting booleans/floats.
+        if isinstance(value, str) and value.isascii() and value.isdecimal() and 0 < len(value) <= 19:
+            return int(value)
+        return value
+
+    @model_validator(mode="after")
+    def paired_target(self):
+        if (self.target_problem_id is None) != (self.expected_revision is None):
+            raise ValueError("수정할 공개 문제와 확인한 버전을 함께 선택해 주세요.")
+        return self
 
 
 @router.get("/{problem_id}/zoj-problems-publications")
@@ -31,7 +49,11 @@ def publications(problem_id: str = Path(pattern=problem_id_pattern), user: User 
         return {"configured": False, "requests": []}
     query = urlencode({"source_problem_id": problem_id})
     result = remote("GET", f"{bridge_path}?{query}", user, timeout=15, purpose=PROBLEMS_BRIDGE_PURPOSE)
-    return {"configured": True, "public_origin": settings.problems_public_origin.rstrip("/"), "requests": result["requests"]}
+    updates = remote("GET", f"{update_bridge_path}?{query}", user, timeout=15, purpose=PROBLEMS_BRIDGE_PURPOSE)
+    if any(not isinstance(value, list) for value in (result.get("requests"), updates.get("requests"), updates.get("targets"))):
+        fail("problems_invalid_response", "ZOJ Problems 요청 목록 응답을 확인할 수 없습니다.", 503)
+    return {"configured": True, "public_origin": settings.problems_public_origin.rstrip("/"),
+            "requests": [*result["requests"], *updates["requests"]], "targets": updates["targets"]}
 
 
 @router.post("/{problem_id}/zoj-problems-publications")
@@ -42,5 +64,9 @@ def request_publication(values: PublicationRequest, problem_id: str = Path(patte
     job, path, sha = verified_package(problem_id, values.job_id, user, db)
     if path.stat().st_size > MAX_ZOJ_ARCHIVE_BYTES:
         fail("problems_package_too_large", "ZOJ Problems 공개 요청은 2GiB 이하의 검증 패키지만 지원합니다.", 413)
-    query = urlencode({"source_problem_id": problem_id, "source_revision": job.revision})
-    return remote("POST", f"{bridge_path}?{query}", user, path, sha, purpose=PROBLEMS_BRIDGE_PURPOSE)
+    params = {"source_problem_id": problem_id, "source_revision": job.revision}
+    target = bridge_path
+    if values.target_problem_id is not None:
+        target = update_bridge_path
+        params.update(target_problem_id=values.target_problem_id, expected_revision=values.expected_revision)
+    return remote("POST", f"{target}?{urlencode(params)}", user, path, sha, purpose=PROBLEMS_BRIDGE_PURPOSE)
