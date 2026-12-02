@@ -137,6 +137,21 @@ ZOJ는 그 이메일의 현재 운영자 계정을 직접 조회합니다. 대�
 양쪽 키를 즉시 교체하고 접근 가능한 네트워크와 서버 계정을 제한해야 합니다.
 사용자별 권한을 요청의 문자열로 신뢰하거나 전체 운영자 토큰을 공유하지 않습니다.
 
+## 문제집 공개 요청
+
+운영에서 Problems VM의 사설망 API를 직접 사용하면
+`EDITOR_PROBLEMS_API_URL=http://10.10.10.138:8073/api`와
+`EDITOR_PROBLEMS_ALLOW_PRIVATE_HTTP=true`를 함께 설정합니다. 이 예외는
+리터럴 IP가 `10.10.10.0/24`에 속하는 HTTP 주소에만 적용합니다.
+기본값은 HTTPS이며 DNS 이름·공인 주소·다른 사설망의 HTTP는 허용하지 않습니다.
+
+별도 Problems 서버에서 `EDITOR_PROBLEMS_API_URL`에 Problems의 `/api` 주소를 지정하고 `EDITOR_PROBLEMS_BRIDGE_SECRET`을 수신 측 `PROBLEMS_EDITOR_SECRET`과 맞춥니다. 승인된 문제 보기의 공개 오리진은 `EDITOR_PROBLEMS_PUBLIC_ORIGIN`으로 설정합니다.
+
+실행 결과에서 최신 커밋을 검증한 ZOJ 패키지를 선택하면 문제집 공개를 요청할 수 있습니다. Problems에서 서비스 관리자가 승인하면 라이브러리에 등록되고, 제출자 화면에서도 승인 상태와 검토 의견을 확인할 수 있습니다.
+
+Problems 공개 요청은 수신 측 Core 검증 형식에 맞춰 512MiB까지 지원합니다.
+이 한도를 넘으면 전송 전에 별도 안내와 함께 거절합니다. 대회 전송·일반 다운로드의 한도는 유지합니다.
+
 ## 검증
 
 SQLite·PostgreSQL에서 폴더 계정 분리와 동시 역방향 이동의 순환 방지,
@@ -144,3 +159,9 @@ SQLite·PostgreSQL에서 폴더 계정 분리와 동시 역방향 이동의 순�
 ZOJ 수신 측에서는 서명 변조·만료·nonce 재사용·계정/대회 범위·권한 회수·
 전송 재시도의 단일 등록과 운영 로그를 테스트합니다. 실제 Docker 테스트는
 정답/오답 및 validator를 실행한 뒤 ZOJ ZIP을 만들고 복원합니다.
+
+Problems가 로컬에 있으면 Editor에서 서명한 실제 요청과 Problems의 심사·공개 경로를 함께 검증합니다.
+
+```sh
+PYTHONPATH=../problems_backend_v1 .venv/bin/pytest -q tests/test_zoj_problems_integration.py
+```

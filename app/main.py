@@ -69,6 +69,8 @@ app.include_router(jobs.router)
 
 app.include_router(packages.router)
 app.include_router(zoj.router)
+from . import zoj_problems
+app.include_router(zoj_problems.router)
 app.include_router(library.router)
 app.include_router(judge_bridge.router)
 app.include_router(public_judge_status.router)

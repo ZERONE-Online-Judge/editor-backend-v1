@@ -1,0 +1,122 @@
+import hashlib
+import hmac
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from app import zoj
+from app import zoj_problems
+from app.config import get_settings
+from app.db import Job, SessionLocal
+from test_zoj import saved_package
+
+
+def production_bridge(**changes):
+    from app.config import Settings
+    values = dict(
+        env="production", execution_transport="agent", zoj_api_url="https://contest.zoj.kr/api",
+        zoj_bridge_secret="contest-bridge-fixture-secret-long-enough", public_origin="https://editor.zoj.kr",
+        database_url="postgresql+psycopg://unused", session_secret="s" * 32,
+        auth_mode="zoj", auth_api_url="https://contest.zoj.kr/api", auth_bridge_secret="auth-fixture-secret-long-enough-32",
+        problems_api_url="http://10.10.10.138:8073/api", problems_bridge_secret="problems-bridge-fixture-distinct-secret",
+        problems_allow_private_http=True,
+    )
+    return Settings(**(values | changes))
+
+
+def test_problems_private_http_requires_explicit_fixed_vm_lan_opt_in():
+    assert production_bridge().problems_api_url == "http://10.10.10.138:8073/api"
+    for url in ("http://problems.zoj.kr/api", "http://10.10.11.138:8073/api", "http://127.0.0.1:8073/api", "http://169.254.169.254/api"):
+        with pytest.raises(ValueError):
+            production_bridge(problems_api_url=url)
+    with pytest.raises(ValueError):
+        production_bridge(problems_allow_private_http=False)
+    assert production_bridge(problems_api_url="https://problems-api.zoj.kr/api", problems_allow_private_http=False)
+
+
+def test_problems_bridge_rejects_missing_or_reused_service_keys():
+    for changes in (
+        {"problems_bridge_secret": None},
+        {"problems_api_url": ""},
+        {"problems_bridge_secret": "contest-bridge-fixture-secret-long-enough"},
+        {"problems_api_url": "https://user:pass@problems.zoj.kr/api"},
+        {"problems_api_url": "https://problems.zoj.kr/api?redirect=bad"},
+    ):
+        with pytest.raises(ValueError):
+            production_bridge(**changes)
+
+
+def test_problems_publication_limit_is_checked_before_transfer(owner, problem, monkeypatch):
+    monkeypatch.setattr(get_settings(), "problems_api_url", "https://problems-api.example.test/api")
+    size = zoj_problems.MAX_PROBLEMS_PACKAGE_BYTES + 1
+    path = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=size))
+    monkeypatch.setattr(zoj_problems, "verified_package", lambda *args: (SimpleNamespace(revision=0), path, "digest"))
+    transferred = []
+    monkeypatch.setattr(zoj_problems, "remote", lambda *args, **kwargs: transferred.append(args) or {"status": "pending"})
+    endpoint = f"/api/problems/{problem}/zoj-problems-publications"
+    response = owner.post(endpoint, json={"job_id": "a" * 32})
+    assert response.status_code == 413 and response.json()["error"]["code"] == "problems_package_too_large"
+    assert "512MiB" in response.json()["error"]["message"] and not transferred
+    size = zoj_problems.MAX_PROBLEMS_PACKAGE_BYTES
+    assert owner.post(endpoint, json={"job_id": "a" * 32}).status_code == 200
+    assert len(transferred) == 1
+
+
+def test_editor_requests_review_with_signed_verified_zip(owner, problem, monkeypatch):
+    job_id, path = saved_package(problem, owner)
+    package = path.read_bytes()
+    secret = "independent-problems-service-test-secret"
+    settings = get_settings()
+    monkeypatch.setattr(settings, "problems_api_url", "https://problems-api.example.test/api")
+    monkeypatch.setattr(settings, "problems_bridge_secret", SecretStr(secret))
+    publication = {"id": "request", "title": "두 수의 합", "status": "pending", "source_revision": 0,
+        "created_at": "2026-11-29T02:00:00Z"}
+    methods = []
+
+    def receive(request):
+        methods.append(request.method)
+        assert request.url.host == "problems-api.example.test"
+        target = request.url.raw_path.decode()
+        assert target == "/api/editor/problems/publication-requests?source_problem_id=" + problem + (
+            "&source_revision=0" if request.method == "POST" else "")
+        body = request.read()
+        assert body == (package if request.method == "POST" else b"")
+        digest = hashlib.sha256(body).hexdigest()
+        headers = request.headers
+        assert headers["x-editor-content-sha256"] == digest
+        identity = headers["x-editor-identity"]
+        assert identity == "YXV0aG9yQGV4YW1wbGUuY29t"
+        canonical = "\n".join(["zoj-editor-problems-v1", request.method, target, headers["x-editor-timestamp"],
+            headers["x-editor-nonce"], identity, digest])
+        assert headers["x-editor-signature"] == hmac.new(secret.encode(), canonical.encode(), "sha256").hexdigest()
+        return httpx.Response(200, json={"data": publication if request.method == "POST" else {"requests": [publication]}})
+
+    client = httpx.Client
+    monkeypatch.setattr(zoj.httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(receive), **kwargs))
+    endpoint = f"/api/problems/{problem}/zoj-problems-publications"
+    response = owner.post(endpoint, json={"job_id": job_id})
+    assert response.status_code == 200, response.text
+    assert response.json() == publication
+    assert owner.get(endpoint).json() == {"configured": True, "public_origin": "https://problems.zoj.kr", "requests": [publication]}
+    assert methods == ["POST", "GET"]
+
+
+def test_editor_blocks_unauthorized_or_unverified_publication(owner, clients, problem, monkeypatch):
+    endpoint = f"/api/problems/{problem}/zoj-problems-publications"
+    assert owner.get(endpoint).json() == {"configured": False, "requests": []}
+    monkeypatch.setattr(get_settings(), "problems_api_url", "https://problems-api.example.test/api")
+    job_id, _ = saved_package(problem, owner)
+    reader = clients("reader")
+    assert owner.put(f"/api/problems/{problem}/accesses", json={"login": "reader", "role": "READ"}).status_code == 200
+    assert reader.post(endpoint, json={"job_id": job_id}).status_code == 403
+    assert reader.get(endpoint).status_code == 403
+    assert owner.post(endpoint, json={"job_id": job_id, "email": "reader@example.com"}).status_code == 422
+    with SessionLocal() as db:
+        job = db.get(Job, job_id)
+        job.result = {"package": {**job.result["package"], "verified": False}}
+        db.commit()
+    response = owner.post(endpoint, json={"job_id": job_id})
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "zoj_package_required"

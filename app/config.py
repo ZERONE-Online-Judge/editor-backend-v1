@@ -1,6 +1,7 @@
 from .file_limits import MAX_FILE_BYTES
 from pathlib import Path
 from functools import lru_cache
+from ipaddress import ip_address, ip_network
 from pydantic import Field, SecretStr, field_validator, model_validator
 from urllib.parse import urlsplit
 from typing import Literal
@@ -48,6 +49,11 @@ class Settings(BaseSettings):
     zoj_public_origin: str = "https://zoj.kr"
     zoj_bridge_secret: SecretStr | None = None
     zoj_ca_file: Path | None = None
+    problems_api_url: str = ""
+    problems_public_origin: str = "https://problems.zoj.kr"
+    problems_bridge_secret: SecretStr | None = None
+    problems_ca_file: Path | None = None
+    problems_allow_private_http: bool = False
     mail_relay_url: str = ""
     mail_relay_secret: SecretStr | None = None
     mail_relay_ca_file: Path | None = None
@@ -62,7 +68,7 @@ class Settings(BaseSettings):
     sso_cookie_domain: str | None = None
 
     @field_validator(
-        "core_judge_ca_file", "zoj_ca_file", "mail_relay_ca_file",
+        "core_judge_ca_file", "zoj_ca_file", "problems_ca_file", "mail_relay_ca_file",
         "auth_ca_file", "sso_ca_file", mode="before",
     )
     @classmethod
@@ -128,9 +134,25 @@ class Settings(BaseSettings):
                 raise ValueError("Production ZOJ transport requires HTTPS")
             if not self.zoj_bridge_secret or len(self.zoj_bridge_secret.get_secret_value()) < 32:
                 raise ValueError("Set a separate ZOJ bridge secret of at least 32 characters")
+        if self.problems_api_url or self.problems_bridge_secret:
+            target = urlsplit(self.problems_api_url)
+            if target.scheme not in {"http", "https"} or not target.hostname or target.username or target.password or target.query or target.fragment or target.path.rstrip("/") != "/api":
+                raise ValueError("EDITOR_PROBLEMS_API_URL must be a fixed HTTP(S) URL ending in /api")
+            if self.env == "production" and target.scheme != "https" and not (
+                self.problems_allow_private_http and _problems_lan_target(target)
+            ):
+                raise ValueError("Production Problems transport requires HTTPS")
+            if (not self.problems_bridge_secret or len(self.problems_bridge_secret.get_secret_value()) < 32
+                    or self.problems_bridge_secret in (self.zoj_bridge_secret, self.auth_bridge_secret,
+                                                        self.mail_relay_secret, self.sso_client_secret,
+                                                        self.core_judge_token)):
+                raise ValueError("Set a separate EDITOR_PROBLEMS_BRIDGE_SECRET of at least 32 characters")
         origin = urlsplit(self.zoj_public_origin)
         if origin.scheme not in {"http", "https"} or not origin.hostname or origin.username or origin.password or origin.path not in {"", "/"} or origin.query or origin.fragment:
             raise ValueError("EDITOR_ZOJ_PUBLIC_ORIGIN must be an HTTP(S) origin")
+        problems_origin = urlsplit(self.problems_public_origin)
+        if problems_origin.scheme not in {"http", "https"} or not problems_origin.hostname or problems_origin.username or problems_origin.password or problems_origin.path not in {"", "/"} or problems_origin.query or problems_origin.fragment:
+            raise ValueError("EDITOR_PROBLEMS_PUBLIC_ORIGIN must be an HTTP(S) origin")
         if self.env == "production":
             if self.execution_transport != "agent":
                 raise ValueError("Production Editor executes tools only on authorized judge agents")
@@ -150,6 +172,14 @@ class Settings(BaseSettings):
 def _http_endpoint(url):
     return (url.scheme in {"http", "https"} and bool(url.hostname)
             and url.username is None and url.password is None and not url.query and not url.fragment)
+
+
+def _problems_lan_target(url):
+    """An explicit opt-in is limited to the fixed service VM LAN, never DNS names."""
+    try:
+        return url.scheme == "http" and ip_address(url.hostname) in ip_network("10.10.10.0/24")
+    except ValueError:
+        return False
 
 
 @lru_cache

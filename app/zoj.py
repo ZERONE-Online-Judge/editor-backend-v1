@@ -21,27 +21,34 @@ from .schema import Strict
 from .pagination import actor_json, page_rows, page_number, page_length
 
 router = APIRouter(prefix="/api", tags=["ZOJ publishing"])
+ZOJ_BRIDGE_PURPOSE = "zoj-editor-v1"
+PROBLEMS_BRIDGE_PURPOSE = "zoj-editor-problems-v1"
 
 
-def signed_headers(method, path, email, body_sha):
-    settings = get_settings()
-    if not settings.zoj_api_url or not settings.zoj_bridge_secret:
-        fail("zoj_not_configured", "ZOJ 전송 연결이 아직 설정되지 않았습니다.", 503)
+def signed_headers(method, path, email, body_sha, secret, *, purpose):
     encoded = base64.urlsafe_b64encode(email.lower().encode()).decode().rstrip("=")
     timestamp, nonce = str(int(time.time())), uuid.uuid4().hex
-    canonical = "\n".join(["zoj-editor-v1", method, path, timestamp, nonce, encoded, body_sha])
-    signature = hmac.new(settings.zoj_bridge_secret.get_secret_value().encode(), canonical.encode(), hashlib.sha256).hexdigest()
+    canonical = "\n".join([purpose, method, path, timestamp, nonce, encoded, body_sha])
+    signature = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     return {"X-Editor-Identity": encoded, "X-Editor-Timestamp": timestamp, "X-Editor-Nonce": nonce,
         "X-Editor-Content-Sha256": body_sha, "X-Editor-Signature": signature, "Content-Type": "application/zip"}
 
 
-def remote(method, path, user, package=None, sha=None, *, timeout=None):
+def remote(method, path, user, package=None, sha=None, *, timeout=None, purpose=ZOJ_BRIDGE_PURPOSE):
     settings = get_settings()
     if timeout is None:
         timeout = 300 if package is not None else 120
-    headers = signed_headers(method, path, user.email, sha or hashlib.sha256(b"").hexdigest())
-    target = settings.zoj_api_url.rstrip("/") + path.removeprefix("/api")
-    context = ssl.create_default_context(cafile=str(settings.zoj_ca_file)) if settings.zoj_ca_file else True
+    api_url, secret, ca_file = settings.zoj_api_url, settings.zoj_bridge_secret, settings.zoj_ca_file
+    if purpose == PROBLEMS_BRIDGE_PURPOSE:
+        api_url, secret, ca_file = settings.problems_api_url, settings.problems_bridge_secret, settings.problems_ca_file
+        if not api_url or not secret:
+            fail("problems_not_configured", "ZOJ Problems 전송 연결이 아직 설정되지 않았습니다.", 503)
+    elif not api_url or not secret:
+        fail("zoj_not_configured", "ZOJ 전송 연결이 아직 설정되지 않았습니다.", 503)
+    headers = signed_headers(method, path, user.email, sha or hashlib.sha256(b"").hexdigest(),
+        secret.get_secret_value(), purpose=purpose)
+    target = api_url.rstrip("/") + path.removeprefix("/api")
+    context = ssl.create_default_context(cafile=str(ca_file)) if ca_file else True
     try:
         with httpx.Client(timeout=httpx.Timeout(timeout, connect=5), verify=context, follow_redirects=False, trust_env=False) as client:
             if package:
