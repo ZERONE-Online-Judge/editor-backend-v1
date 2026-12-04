@@ -60,6 +60,28 @@ def test_snapshot_is_immutable_deterministic_and_has_verified_hashes(problem, tm
     assert digest2 == digest and path2.read_bytes() == content
 
 
+@pytest.mark.parametrize('time_ms,memory_mb', [(100, 16), (1234, 16), (250, 4), (15000, 4), (15000, 1024)])
+def test_native_bridge_preserves_editor_and_legacy_base_limits(problem, tmp_path, time_ms, memory_mb):
+    p = fixture_data(problem, tmp_path)
+    p.doc['info'].update(time_limit_ms=time_ms, memory_limit_mb=memory_mb)
+    bridge.compatible(p.doc, p.job.options, 'verify')
+    path, _ = bridge.archive(p, 'main.cpp', 'tests', p.result['testsets']['tests'], 0)
+    with zipfile.ZipFile(path) as archive:
+        manifest = json.loads(archive.read('manifest.json'))
+    assert manifest['time_limit_ms'] == time_ms
+    assert manifest['memory_limit_mb'] == memory_mb
+
+
+@pytest.mark.parametrize('field,value', [('time_limit_ms', 99), ('time_limit_ms', 15001),
+                                       ('memory_limit_mb', 3), ('memory_limit_mb', 1025)])
+def test_native_bridge_keeps_base_limits_bounded(problem, tmp_path, field, value):
+    p = fixture_data(problem, tmp_path)
+    p.doc['info'][field] = value
+    with pytest.raises(HTTPException) as failure:
+        bridge.compatible(p.doc, p.job.options, 'verify')
+    assert failure.value.detail['code'] == 'judge_incompatible'
+
+
 def test_full_acceptance_records_real_node_and_does_not_fabricate_case_time(problem, tmp_path, monkeypatch):
     p = fixture_data(problem, tmp_path)
     calls = []

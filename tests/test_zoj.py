@@ -16,9 +16,11 @@ from app.config import get_settings
 from app import zoj
 
 
-def saved_package(problem, owner, languages=None, default='korean'):
+def saved_package(problem, owner, languages=None, default='korean', limits=None):
     with SessionLocal() as db:
         p=db.get(Problem,problem);p.document=populate(db,p)
+        if limits:
+            p.document['info'].update(limits)
         if languages:
             p.document['statements'] = languages
         db.get(Revision,(problem,0)).document=copy.deepcopy(p.document)
@@ -30,6 +32,24 @@ def saved_package(problem, owner, languages=None, default='korean'):
         package=build_zoj_package(job,{'tests':list(p.document['testsets']['tests']['tests'].values())})
         job.result={'package':package};db.commit()
         return job.id, get_settings().data_dir/'packages'/(job.id+'.zip')
+
+
+@pytest.mark.parametrize('time_ms,memory_mb', [(250, 4), (15000, 4), (15000, 1024)])
+def test_all_editor_base_limits_export_without_rounding(owner, problem, time_ms, memory_mb):
+    from app.schema import Info
+
+    limits = {'time_limit_ms': time_ms, 'memory_limit_mb': memory_mb}
+    # Exercise authoring validation and the real ZIP adapter together.
+    assert Info.model_validate({'name': 'Boundary', **limits}).time_limit_ms == time_ms
+    _, path = saved_package(problem, owner, limits=limits)
+    with zipfile.ZipFile(path) as package:
+        exported = json.loads(package.read('manifest.json'))['problem']
+    assert exported['time_limit_ms'] == time_ms
+    assert exported['memory_limit_mb'] == memory_mb
+    if os.environ.get('ZOJ_BASE_LIMIT_ARTIFACTS'):
+        target = Path(os.environ['ZOJ_BASE_LIMIT_ARTIFACTS']) / f'editor-{time_ms}ms-{memory_mb}mib.zip'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(path.read_bytes())
 
 
 def test_zoj_package_enforces_editor_individual_file_limit(owner, problem, monkeypatch):

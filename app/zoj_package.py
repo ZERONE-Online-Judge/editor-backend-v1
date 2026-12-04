@@ -49,8 +49,8 @@ def check_compatibility(doc, options):
                     export_subtasks(doc, [(name, test, order) for order, (name, test) in enumerate(batch, 1)])
                 except ValueError as error:
                     issues.append(str(error))
-    if not 100 <= info["time_limit_ms"] <= 10000 or not 16 <= info["memory_limit_mb"] <= 1024:
-        issues.append("ZOJ 제한 범위는 시간 100~10,000ms, 메모리 16~1,024MiB입니다.")
+    if not 100 <= info["time_limit_ms"] <= 15000 or not 4 <= info["memory_limit_mb"] <= 1024:
+        issues.append("ZOJ 기본 제한 범위는 시간 100~15,000ms, 메모리 4~1,024MiB입니다.")
     unsupported_extra_validators = [name for name in validator_names(doc) if name != doc["validator"]]
     unsupported_solution_files = [name for name, source in doc["files"].items() if source.get("compile_with_solution")]
     if unsupported_extra_validators:

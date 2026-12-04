@@ -76,8 +76,8 @@ def compatible(doc, options, kind):
         issues.append("현재 ZOJ 채점기는 표준 입출력의 비대화형 문제를 지원합니다.")
     if info.get("checker_percent"):
         issues.append("Checker 백분율 점수는 ZOJ 실제 채점에서 지원하지 않습니다. 테스트·그룹의 고정 배점을 사용하세요.")
-    if not 100 <= info["time_limit_ms"] <= 10000 or not 16 <= info["memory_limit_mb"] <= 1024:
-        issues.append("ZOJ 문제 제한 범위는 100~10,000ms, 16~1,024MiB입니다.")
+    if not 100 <= info["time_limit_ms"] <= 15000 or not 4 <= info["memory_limit_mb"] <= 1024:
+        issues.append("ZOJ 문제 기본 제한 범위는 100~15,000ms, 4~1,024MiB입니다.")
     if any(f.get("compile_with_solution") for f in doc["files"].values()):
         issues.append("ZOJ 실제 채점은 grader 결합 풀이를 지원하지 않습니다.")
     if any(f.get("resource_policy") for f in doc["files"].values()):
