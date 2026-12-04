@@ -9,6 +9,7 @@ import stat
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from .zip_safety import preflight_zip
 from pathlib import Path, PurePosixPath
 from typing import Literal
 from fastapi import APIRouter, Depends, Request, Response
@@ -222,6 +223,7 @@ def checked_archive(content):
         fail("too_large", archive_limit_message(settings.max_archive_bytes), 413)
     archive = None
     try:
+        preflight_zip(source, max_entries=15000, max_directory_bytes=15000 * 1024)
         archive = zipfile.ZipFile(source)
         names = set()
         total = 0

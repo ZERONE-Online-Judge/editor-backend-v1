@@ -32,7 +32,7 @@ def test_linux_package_freezes_engine_sources_tests_and_environment_without_pyth
     artifact=build_package(job,sets,{'runtime':{'image_id':'sha256:'+'a'*64},'verified':False})
     assert artifact['format']=='linux' and artifact['filename'].endswith('-linux.zip')
     with zipfile.ZipFile(get_settings().data_dir/'packages'/(job.id+'.zip')) as archive:
-        for name in ['runtime_policy.py','execution_protocol.py','judge_catalog.py',
+        for name in ['runtime_policy.py','execution_protocol.py','judge_catalog.py','zip_safety.py',
                      'toolchains.lock.json','install-toolchains.py',
                      'runtime-build/install-toolchains.py','runtime-build/toolchains.lock.json']:
             assert 'replay/runtime/'+name in archive.namelist()
@@ -53,6 +53,7 @@ def test_linux_package_freezes_engine_sources_tests_and_environment_without_pyth
             assert member in archive.namelist(),f'Missing Docker build input: {relative}'
             assert archive.read(member)==(root/'runner'/relative).read_bytes()
         assert archive.read('replay/engine/go_cache_prog.py')==(root/'app/go_cache_prog.py').read_bytes()
+        assert archive.read('replay/engine/zip_safety.py')==(root/'app/zip_safety.py').read_bytes()
         assert 'replay/runtime/launch.c' in archive.namelist()
         assert 'replay/engine/support.py' in archive.namelist()
         assert 'replay/engine/parallel.py' in archive.namelist()
@@ -110,7 +111,7 @@ def test_legacy_linux_export_runs_offline_cli_with_frozen_engine(owner,problem,t
     assert job['status']=='completed',job
     with zipfile.ZipFile(get_settings().data_dir/'packages'/(job['id']+'.zip')) as archive:
         archive.extractall(tmp_path)
-    image=os.environ.get('EDITOR_RUNNER_IMAGE','zoj-editor-runtime:v1')
+    image=get_settings().runner_image
     run=subprocess.run([sys.executable,str(tmp_path/'replay/replay.py'),'--image',image],cwd=tmp_path,capture_output=True,text=True,timeout=180)
     assert run.returncode==0,run.stdout+run.stderr
     result=json.loads((tmp_path/'replay-result.json').read_text())

@@ -49,6 +49,7 @@ def add(archive, job, report):
     archive.write(ROOT/'app/language_limits.py','replay/engine/language_limits.py')
     archive.write(ROOT/'app/parallel.py','replay/engine/parallel.py')
     archive.write(ROOT/'app/execution_protocol.py','replay/engine/execution_protocol.py')
+    archive.write(ROOT/'app/zip_safety.py','replay/engine/zip_safety.py')
     archive.write(ROOT/'app/resources.py','replay/engine/resources.py')
     archive.write(ROOT/'app/runtime_policy.py','replay/engine/runtime_policy.py')
     archive.write(ROOT/'app/judge_catalog.py','replay/engine/judge_catalog.py')
@@ -56,7 +57,7 @@ def add(archive, job, report):
     expectations=(ROOT/'app/expectations.py').read_text().replace('from .domain import expanded_tests','from .support import expanded_tests')
     archive.writestr('replay/engine/expectations.py',expectations)
     for name in ['Dockerfile','execute.py','launch.c','install-zoj-runtimes.sh',
-                 'runtime_policy.py','execution_protocol.py','judge_catalog.py','go_cache_prog.py','toolchains.lock.json',
+                 'runtime_policy.py','execution_protocol.py','judge_catalog.py','go_cache_prog.py','zip_safety.py','toolchains.lock.json',
                  'install-toolchains.py']:
         archive.write(ROOT/'runner'/name,'replay/runtime/'+name)
     for path in (ROOT/'runner/runtime-build').rglob('*'):
