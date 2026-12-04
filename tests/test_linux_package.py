@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -36,6 +37,22 @@ def test_linux_package_freezes_engine_sources_tests_and_environment_without_pyth
                      'runtime-build/install-toolchains.py','runtime-build/toolchains.lock.json']:
             assert 'replay/runtime/'+name in archive.namelist()
         assert 'replay/engine/judge_catalog.py' in archive.namelist()
+        # Every local Docker COPY input must be in the exported build context,
+        # with the exact source bytes used by this frozen Editor revision.
+        root=Path(__file__).resolve().parents[1]
+        recipe=archive.read('replay/runtime/Dockerfile').decode().replace('\\\n',' ')
+        local_inputs=[]
+        for line in recipe.splitlines():
+            words=shlex.split(line,comments=True)
+            if not words or words[0].upper()!='COPY' or any(word.startswith('--from=') for word in words[1:]):
+                continue
+            local_inputs.extend(word for word in words[1:-1] if not word.startswith('--'))
+        assert 'go_cache_prog.py' in local_inputs
+        for relative in local_inputs:
+            member='replay/runtime/'+relative
+            assert member in archive.namelist(),f'Missing Docker build input: {relative}'
+            assert archive.read(member)==(root/'runner'/relative).read_bytes()
+        assert archive.read('replay/engine/go_cache_prog.py')==(root/'app/go_cache_prog.py').read_bytes()
         assert 'replay/runtime/launch.c' in archive.namelist()
         assert 'replay/engine/support.py' in archive.namelist()
         assert 'replay/engine/parallel.py' in archive.namelist()
@@ -57,6 +74,11 @@ sys.path.insert(0,sys.argv[1])
 from engine import support
 from engine.sandbox import Sandbox
 from engine.parallel import execution_budget
+from engine.runtime_policy import verify_go_cache_helper
+from pathlib import Path
+installed_helper=Path(sys.argv[1])/"runtime/go_cache_prog.py"
+installed_helper.chmod(0o644)  # The included Docker recipe installs it world-readable.
+verify_go_cache_helper(installed_helper)
 support.configure('offline-test-image')
 sandbox=Sandbox()
 try:

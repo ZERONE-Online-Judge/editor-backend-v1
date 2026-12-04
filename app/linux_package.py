@@ -52,10 +52,11 @@ def add(archive, job, report):
     archive.write(ROOT/'app/resources.py','replay/engine/resources.py')
     archive.write(ROOT/'app/runtime_policy.py','replay/engine/runtime_policy.py')
     archive.write(ROOT/'app/judge_catalog.py','replay/engine/judge_catalog.py')
+    archive.write(ROOT/'app/go_cache_prog.py','replay/engine/go_cache_prog.py')
     expectations=(ROOT/'app/expectations.py').read_text().replace('from .domain import expanded_tests','from .support import expanded_tests')
     archive.writestr('replay/engine/expectations.py',expectations)
     for name in ['Dockerfile','execute.py','launch.c','install-zoj-runtimes.sh',
-                 'runtime_policy.py','execution_protocol.py','judge_catalog.py','toolchains.lock.json',
+                 'runtime_policy.py','execution_protocol.py','judge_catalog.py','go_cache_prog.py','toolchains.lock.json',
                  'install-toolchains.py']:
         archive.write(ROOT/'runner'/name,'replay/runtime/'+name)
     for path in (ROOT/'runner/runtime-build').rglob('*'):

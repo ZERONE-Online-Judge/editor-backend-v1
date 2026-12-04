@@ -18,7 +18,7 @@
 | commit/revision | 변경 설명, 공유 스냅샷, 3-way merge, 충돌 선택 UI |
 | statement/resource | 다국어 지문·해설, LaTeX 수식 미리보기, 지문 리소스 |
 | render statements | 별도 XeLaTeX 컨테이너의 한글 PDF, 오프라인 HTML |
-| sources/solutions | C17·C++17/20·Python3·Java17, grader·Java 진입 클래스 |
+| sources/solutions | 공통 카탈로그 22개 언어·버전, 지원 프로필의 다중 소스·Java 진입 클래스 |
 | checker/validator/interactor | 표준 checker 6종, 사용자 소스, 추가 validator |
 | component self tests | validator VALID/INVALID, checker OK/WA/PE/CRASHED |
 | tests/scripts/testsets | 수동 입력·정답 업로드, 생성 명령, 다중 테스트 세트 |
@@ -45,8 +45,12 @@
 - 모든 테스트의 실제 판정은 운영자에게 보입니다. 그룹 feedback 정책은
   문제 메타데이터/내보내기에 저장하며 참가자용 채점 UI는 이 서비스의
   기능이 아닙니다. 점수는 전체 세트를 실행한 경우에만 합계를 표시합니다.
-- 코드 실행은 이 서비스 전용 Docker 환경입니다. 기존 ZOJ의 공식 판정,
-  언어 보정, CPU 성능과 동일하지 않으므로 최종 대회 환경 검증이 필요합니다.
+- 온라인 풀이는 Core native 채점, 제작 도구는 별도 격리 컨테이너를 사용합니다.
+  두 경로는 같은 언어 카탈로그·보정식을 사용하지만 계측 경로가 다르며 최종
+  대회 설정에서 검증해야 합니다. 현재 언어 버전은 `runtime-policy.md`를 따릅니다.
+- ZOJ의 22개 native 프로필이 외부 Polygon의 22개 컴파일러 옵션과 대응하거나
+  같은 바이너리를 만든다고 보장하지 않습니다. 가져오기·내보내기의 소스 유형,
+  표준·진입점과 호환성 확인 사항을 검토하고 대상 환경에서 다시 검증합니다.
 - 자동 AI 문법 수정·제출 서비스·대회 스코어보드는 추가하지 않았습니다.
 
 ## 원본 라이선스

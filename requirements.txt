@@ -1,4 +1,6 @@
 fastapi==0.143.0
+# FastAPI 0.143 telemetry uses the pre-1.46 logging API.
+opentelemetry-api==1.45.2
 uvicorn[standard]==0.34.2
 pydantic==2.11.3
 pydantic-settings==2.9.1
