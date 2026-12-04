@@ -24,6 +24,8 @@ class AgentSandbox(Sandbox):
 
 
 def require_agent_job(job):
+    from .catalog_migration import require_job_catalog
+    require_job_catalog(job)
     if job.options.get("execution_transport") != "agent" or job.options.get("execution_backend") != "zoj":
         from .domain import fail
         fail("agent_execution_required", "이전 자체 실행 설정의 작업입니다. ZOJ 에이전트로 작업을 다시 요청해 주세요.")

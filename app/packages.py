@@ -1,3 +1,5 @@
+from .judge_catalog import ACTIVE_LANGUAGES, PROFILES, canonical_language, CATALOG_ID, CATALOG_DIGEST
+from .catalog_migration import migrated_document
 import copy
 import hashlib
 import html
@@ -24,7 +26,11 @@ from .sandbox import VENDOR
 from .folders import owned_folder, place
 
 router = APIRouter(prefix="/api", tags=["packages"])
-SOURCE_TYPES = {"cpp17": "cpp.g++17", "cpp20": "cpp.g++20", "c17": "c.gcc", "c99": "c.gcc", "python3": "python.3", "pypy3": "python.pypy3", "kotlin": "kotlin", "java17": "java.17", "java8": "java.8", "text": "text"}
+SOURCE_TYPES = {"cpp14": "cpp.g++14", "cpp17": "cpp.g++17", "cpp20": "cpp.g++20", "cpp23": "cpp.g++23",
+    "c99": "c.gcc", "c11": "c.gcc11", "c17": "c.gcc17", "python311": "python.3", "python313": "python.3",
+    "python314": "python.3", "python3": "python.3", "pypy3": "python.pypy3", "kotlin": "kotlin", "kotlin24": "kotlin",
+    "java8": "java.8", "java17": "java.17", "java21": "java.21", "java25": "java.25", "javascript": "javascript.node",
+    "typescript": "typescript", "csharp": "csharp", "go": "go", "rust2024": "rust", "text": "text"}
 TAG_NAMES = {"MA": "main", "OK": "accepted", "WA": "wrong-answer", "TL": "time-limit-exceeded", "ML": "memory-limit-exceeded", "PE": "presentation-error", "RE": "runtime-error", "RJ": "rejected", "TO": "time-limit-exceeded-or-accepted", "TM": "time-limit-exceeded-or-memory-limit-exceeded", "NR": "do-not-run"}
 
 
@@ -125,6 +131,8 @@ def descriptor(job, testsets):
 
 
 def build_package(job, testsets, report=None):
+    from .catalog_migration import require_job_catalog
+    require_job_catalog(job)
     if job.options.get("export_format") == "zoj":
         from .zoj_package import build_zoj_package
         return build_zoj_package(job, testsets)
@@ -135,7 +143,7 @@ def build_package(job, testsets, report=None):
     destination = get_settings().data_dir / "packages" / (job.id + ".zip")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("editor.json", json.dumps({"format": "zoj-editor-v1", "revision": job.revision, "source_document_hash": job.document_hash, "verified": bool(job.options["verify"]), "document": doc}, ensure_ascii=False))
+        archive.writestr("editor.json", json.dumps({"format": "zoj-editor-v1", "revision": job.revision, "source_document_hash": job.document_hash, "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "verified": bool(job.options["verify"]), "document": doc}, ensure_ascii=False))
         archive.writestr("problem.xml", descriptor(job, testsets))
         for sha in references(doc):
             archive.writestr("blobs/" + sha, read_blob(sha))
@@ -188,7 +196,7 @@ def build_package(job, testsets, report=None):
             from .linux_package import add
             add(archive, job, report)
     kind = "linux" if job.options.get("export_format") == "linux" else "editor"
-    return {"filename": job.problem_id[:8] + f"-r{job.revision}" + ("-linux" if kind == "linux" else "") + ".zip", "format": kind, "size": destination.stat().st_size, "verified": bool(job.options["verify"]), "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}
+    return {"filename": job.problem_id[:8] + f"-r{job.revision}" + ("-linux" if kind == "linux" else "") + ".zip", "format": kind, "size": destination.stat().st_size, "verified": bool(job.options["verify"]), "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}
 
 
 def archive_limit_message(limit):
@@ -237,6 +245,13 @@ def checked_archive(content):
 
 
 def guess_language(name, source_type=""):
+    exact = {"c.gcc": "c99", "cpp.g++14": "cpp14", "cpp.g++17": "cpp17", "cpp.g++20": "cpp20", "cpp.g++23": "cpp23",
+             "c.gcc11": "c11", "c.gcc17": "c17", "java.21": "java21", "java.25": "java25"}
+    if source_type in exact:
+        return exact[source_type]
+    for extension, language in ((".js", "javascript"), (".ts", "typescript"), (".cs", "csharp"), (".go", "go"), (".rs", "rust2024")):
+        if name.endswith(extension):
+            return language
     if "pypy" in source_type.lower():
         return "pypy3"
     if "kotlin" in source_type.lower() or name.endswith(".kt"):
@@ -246,7 +261,7 @@ def guess_language(name, source_type=""):
     if "java" in source_type or name.endswith(".java"):
         return "java17"
     if "python" in source_type or name.endswith(".py"):
-        return "python3"
+        return "python311"
     if "20" in source_type:
         return "cpp20"
     if name.endswith(".c"):

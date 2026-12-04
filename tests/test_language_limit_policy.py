@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 import copy
 import hashlib
 import json
@@ -25,7 +26,7 @@ def test_document_preserves_optional_limits_and_old_hash_shape():
     assert "language_resource_limits" not in old
     assert "language_resource_limits" not in Document(info={"name":"sum"},language_resource_limits={"pypy3":{}}).model_dump()
     old["language_resource_limits"]={"python3":{"time_limit_ms":700,"disable_auto_adjustment":True}}
-    assert Document.model_validate(old).model_dump()["language_resource_limits"]==old["language_resource_limits"]
+    assert Document.model_validate(old).model_dump()["language_resource_limits"]=={"python311":old["language_resource_limits"]["python3"]}
     assert exported_limits(old["language_resource_limits"])=={"python311":{"time_limit_ms":700,"disable_auto_adjustment":True}}
     old["language_resource_limits"]["python3"]["disable_auto_adjustment"]="false"
     with pytest.raises(ValidationError): Document.model_validate(old)
@@ -36,7 +37,7 @@ def test_package_and_judge_snapshot_both_carry_language_policy(problem,tmp_path)
     from app.config import get_settings
     p=fixture_data(problem,tmp_path)
     p.doc["language_resource_limits"]={"python3":{"time_limit_ms":700,"disable_auto_adjustment":True},"kotlin":{"memory_limit_mb":768}}
-    options={"export_format":"zoj","verify":True,"testset":"tests","statement_language":"korean"}
+    options={"catalog_id":CATALOG_ID,"catalog_digest":CATALOG_DIGEST,"export_format":"zoj","verify":True,"testset":"tests","statement_language":"korean"}
     job=SimpleNamespace(id="f"*32,problem_id=problem,revision=0,document=p.doc,document_hash="b"*64,options=options)
     build_zoj_package(job,p.result["testsets"])
     with zipfile.ZipFile(get_settings().data_dir/"packages"/(job.id+".zip")) as z:

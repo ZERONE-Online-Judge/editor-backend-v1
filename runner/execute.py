@@ -9,9 +9,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from app.judge_catalog import assert_assignment_profile, bundle_profile, TOOLS
+from app.runtime_policy import python_bytecode_ready, python_compilation_source, assert_supervisor_profile
+from app.execution_protocol import config as validate_config, compiler_artifact_allowed, compiler_artifact_budget
 
 payload = json.load(sys.stdin)
-config = payload["config"]
+assert_supervisor_profile(payload, os.environ.get("ZOJ_EDITOR_RUNTIME_ROLE", "runtime"))
+config = validate_config(payload["config"])
 root = Path("/work")
 root.chmod(0o755)
 for relative, entry in payload["files"].items():
@@ -35,9 +39,10 @@ if not config.get("interactive"):
     os.chown(run_dir, 1000, 1000)
 
 
-def command(uid, cpu_ms, output_bytes, evidence, args):
+def command(uid, cpu_ms, output_bytes, evidence, args, open_files=128):
     # Keep one overflow byte as evidence, including for languages that catch EFBIG.
-    return ["/opt/editor/launch", str(uid), str(cpu_ms), str(output_bytes + 1), str(evidence), "--", *args]
+    return ["/opt/editor/launch", str(uid), str(cpu_ms), str(output_bytes + 1), str(evidence),
+            *(["1024"] if open_files == 1024 else []), "--", *args]
 
 
 def read_log(path):
@@ -131,7 +136,18 @@ memory_mb = config.get("memory_mb", 256)
 cpu_ms = config.get("cpu_ms", 1000)
 output_bytes = config.get("output_bytes", 1048576)
 wall_seconds = config.get("wall_seconds", cpu_ms / 1000 * 5 + 3)
+# Publishing the pinned .NET runtime needs more descriptors than user code.
+# Keep this allowance inside the trusted compile phase only.
+open_files = 1024 if config.get("compile_language") == "csharp" else 128
 env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/tmp", "TMPDIR": "/tmp"}
+env.update(config.get("environment", {}))
+if config.get("compile_language") == "typescript":
+    # Approved offline TypeScript and @types/node packages live in this image.
+    modules = Path(TOOLS["node"]).parent.parent / "lib/node_modules"
+    target = run_dir / "node_modules"
+    if not modules.is_dir() or target.exists():
+        raise RuntimeError("TypeScript offline library directory is unavailable")
+    target.symlink_to(modules, target_is_directory=True)
 
 if config.get("interactive"):
     solution_dir, interactor_dir = root / "solution", root / "interactor"
@@ -149,7 +165,7 @@ if config.get("interactive"):
     actor_evidence, evidence = root / ".actor-metrics", root / ".solution-metrics"
     actor = subprocess.Popen(command(1001, max(10000, cpu_ms * 5), output_bytes, actor_evidence, config["interactor_command"]), stdin=read_a, stdout=write_b, stderr=interactor_log,
         cwd=interactor_dir, env=env, start_new_session=True)
-    proc = subprocess.Popen(command(1000, cpu_ms, output_bytes, evidence, config["command"]), stdin=read_b, stdout=write_a, stderr=candidate_log,
+    proc = subprocess.Popen(command(1000, cpu_ms, output_bytes, evidence, config["command"], open_files), stdin=read_b, stdout=write_a, stderr=candidate_log,
         cwd=solution_dir, env=env, start_new_session=True)
     for fd in [read_a, write_a, read_b, write_b]:
         os.close(fd)
@@ -168,7 +184,7 @@ else:
     stdout_path, error_path = root / ".output", root / ".stderr"
     with input_path.open("rb") as input_stream, stdout_path.open("wb") as output_stream, error_path.open("wb") as error_stream:
         evidence = root / ".solution-metrics"
-        proc = subprocess.Popen(command(1000, cpu_ms, output_bytes, evidence, config["command"]), stdin=input_stream, stdout=output_stream, stderr=error_stream,
+        proc = subprocess.Popen(command(1000, cpu_ms, output_bytes, evidence, config["command"], open_files), stdin=input_stream, stdout=output_stream, stderr=error_stream,
             env=env, cwd=run_dir, start_new_session=True)
         result = supervise(proc, cpu_ms, memory_mb, wall_seconds, evidence)
     output_file = config.get("output_file", "stdout")
@@ -177,7 +193,7 @@ else:
 if any(oversized(path, output_bytes) for path in output_paths):
     result["status"] = "output-limit"
 result["stderr"] = read_log(error_path)
-if result["status"] == "ok" and result["exit_code"] != 0 and any(token in result["stderr"] for token in ["MemoryError", "OutOfMemoryError", "std::bad_alloc", "Fatal RPython error: out of memory"]):
+if result["status"] == "ok" and result["exit_code"] != 0 and any(token in result["stderr"] for token in ["MemoryError", "OutOfMemoryError", "std::bad_alloc", "Fatal RPython error: out of memory", "FATAL ERROR: Reached heap limit", "FATAL ERROR: Ineffective mark-compacts", "System.OutOfMemoryException"]):
     result["status"] = "memory-limit"
 def encoded(path, limit):
     if not path.is_file() or path.is_symlink():
@@ -189,18 +205,22 @@ result["output_base64"] = encoded(output_path, output_bytes)
 artifacts = {}
 if config.get("compile_language") and result["status"] == "ok" and result["exit_code"] == 0:
     language = config["compile_language"]
-    selected = [run_dir / "program"] if language in {"cpp17", "cpp20", "c17", "c99"} else list(run_dir.rglob("*.class")) if language in {"java17", "java8"} else [run_dir / "program.jar"] if language == "kotlin" else []
+    selected = [file for file in run_dir.rglob("*") if file.is_file()
+                and compiler_artifact_allowed(language, str(file.relative_to(run_dir)))]
     total = 0
     for file in selected:
         if file.is_symlink() or not file.is_file():
             raise RuntimeError("Invalid compiler artifact")
         total += file.stat().st_size
-        if total > 32 * 1024 * 1024:
+        if file.stat().st_size > 32*1024**2 or total > compiler_artifact_budget(language):
             raise RuntimeError("Compiler artifact size limit")
         artifacts[str(file.relative_to(run_dir))] = encoded(file, 32 * 1024 * 1024)
 for name in config.get("export_files", []):
     file = run_dir / name
     if file.is_file() and not file.is_symlink():
         artifacts[name] = encoded(file, 16 * 1024 * 1024)
+if config.get("compile_language") and result["status"] == "ok" and result["exit_code"] == 0 and not python_bytecode_ready(config["compile_language"], run_dir, python_compilation_source(config["command"])):
+    result["exit_code"] = 1
+    result["stderr"] = result["stderr"] or "Python bytecode was not produced"
 result["artifacts"] = artifacts
 print(json.dumps(result))

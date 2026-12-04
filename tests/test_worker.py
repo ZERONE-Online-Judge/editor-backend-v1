@@ -7,6 +7,7 @@ import pytest
 
 from app import access_mail, folder_package_exports, worker
 from app.db import Job, Problem, SessionLocal
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 
 
 @pytest.fixture
@@ -33,7 +34,8 @@ def test_paused_startup_preserves_jobs_and_skips_maintenance(control, monkeypatc
     with SessionLocal() as db:
         source = db.get(Problem, problem)
         job = Job(problem_id=problem, user_id=source.owner_id, kind="verify", document=source.document,
-                  document_hash="a" * 64, workspace_version=0, revision=0)
+                  document_hash="a" * 64, workspace_version=0, revision=0,
+                  options={"catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST})
         db.add(job)
         db.commit()
         ident = job.id

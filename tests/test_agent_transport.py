@@ -17,12 +17,14 @@ from app.execution_protocol import unpack
 from app.sandbox import Sandbox, SandboxError
 from app.worker import claim_job, process_job
 from test_judge_requests import clock
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 
 
 @pytest.fixture
 def agent_mode(monkeypatch):
     monkeypatch.setattr(get_settings(),'execution_transport','agent')
     caps={'reference_output_protocol':'editor-reference-output-v1','reference_output_online_nodes':1,'backend':'zoj','runtime_revision':'test-judge-v1','execution':{'protocol':'editor-execute-v1','online_nodes':1,'runtime_revision':'test-executor-v1'}}
+    caps.update(catalog_id=CATALOG_ID,catalog_digest=CATALOG_DIGEST)
     monkeypatch.setattr(judge_bridge,'remote',lambda *args,**kwargs:copy.deepcopy(caps))
     return caps
 
@@ -77,6 +79,15 @@ def test_job_admission_requires_ready_nodes_and_preserves_the_transport_in_cache
     assert created.status_code==202,created.text
     options=created.json()['options']
     assert options['execution_transport']=='agent' and options['execution_revision']=='test-executor-v1'
+
+
+@pytest.mark.parametrize('identity',[{}, {'catalog_id':'legacy-v1','catalog_digest':CATALOG_DIGEST},
+                                  {'catalog_id':CATALOG_ID,'catalog_digest':'0'*64}])
+def test_job_admission_rejects_missing_or_other_catalog(owner,problem,agent_mode,identity):
+    agent_mode.pop('catalog_id');agent_mode.pop('catalog_digest');agent_mode.update(identity)
+    response=owner.post(f'/api/problems/{problem}/jobs',json={'kind':'render','version':0})
+    assert response.status_code==503
+    assert response.json()['error']['code']=='runtime_catalog_mismatch'
 
 
 def test_cancelled_transport_cancels_the_queued_agent_task(agent_mode,monkeypatch):

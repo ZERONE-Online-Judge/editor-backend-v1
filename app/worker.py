@@ -12,6 +12,7 @@ from .db import Access, Base, Job, LoginCode, LoginSession, RateLimit, SessionLo
 from .pipeline import Pipeline
 from .folder_access import effective_access
 from .job_errors import failure_result
+from .judge_catalog import CATALOG_ID, CATALOG_DIGEST
 
 logger = logging.getLogger("editor.worker")
 stop_event = threading.Event()
@@ -29,7 +30,10 @@ class Cancelled(RuntimeError):
 
 def claim_job():
     with SessionLocal() as db:
-        row = db.scalar(select(Job).where(Job.status == "queued").order_by(Job.created_at).limit(1).with_for_update(skip_locked=True))
+        row = db.scalar(select(Job).where(Job.status == "queued",
+            Job.options["catalog_id"].as_string() == CATALOG_ID,
+            Job.options["catalog_digest"].as_string() == CATALOG_DIGEST)
+            .order_by(Job.created_at).limit(1).with_for_update(skip_locked=True))
         if not row:
             return None
         lease = uid()
@@ -125,7 +129,10 @@ def maintenance():
         cleanup(db)
         from .preparation_cache import expire_entries
         expire_entries(db)
-        db.execute(update(Job).where(Job.status == "running", Job.heartbeat_at < now() - 120).values(status="failed", result={"summary": "검증 워커와의 연결이 중단되었습니다. 작업을 다시 요청하세요."}, finished_at=now()))
+        db.execute(update(Job).where(Job.status == "running", Job.heartbeat_at < now() - 120,
+            Job.options["catalog_id"].as_string() == CATALOG_ID,
+            Job.options["catalog_digest"].as_string() == CATALOG_DIGEST)
+            .values(status="failed", result={"summary": "검증 워커와의 연결이 중단되었습니다. 작업을 다시 요청하세요."}, finished_at=now()))
         db.execute(delete(LoginSession).where(LoginSession.expires_at < now()))
         db.execute(delete(LoginCode).where(LoginCode.expires_at < now() - 3600))
         db.execute(delete(RateLimit).where(RateLimit.started_at < now() - 86400))

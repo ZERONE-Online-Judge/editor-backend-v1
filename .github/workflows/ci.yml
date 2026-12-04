@@ -52,10 +52,17 @@ jobs:
             -e EDITOR_DATABASE_URL=sqlite:////tmp/editor-data/editor.db \
             --entrypoint python zoj-editor-api:ci -c \
             'import os; from app.main import app; from alembic.config import Config; assert os.getuid() == 1000; assert app.title == "ZOJ Editor API"; assert Config("alembic.ini").get_main_option("script_location") == "migrations"'
+      - name: Reserve disk for the pinned toolchains
+        run: |
+          # These unused SDKs exist only on the disposable GitHub-hosted VM.
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet
+          available_kb=$(df --output=avail -k / | tail -1)
+          test "$available_kb" -ge 30000000
       - name: Build isolated execution images
         run: |
-          docker build -t zoj-editor-runtime:v1 runner
-          docker build -t zoj-editor-renderer:v1 -f runner/Renderer.Dockerfile runner
+          catalog_tag="catalog-$(python -c 'from app.judge_catalog import CATALOG_DIGEST; print(CATALOG_DIGEST[:24])')"
+          docker build -t "zoj-editor-runtime:$catalog_tag" runner
+          docker build -t "zoj-editor-renderer:$catalog_tag" -f runner/Renderer.Dockerfile runner
       - name: Execute real sandbox tests
         run: RUN_SANDBOX_TESTS=1 pytest -q -m sandbox
   deploy:

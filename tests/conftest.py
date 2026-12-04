@@ -71,7 +71,9 @@ def judge_capabilities_transport(monkeypatch):
     real_remote = judge_bridge.remote
     def remote(method, path, *args, **kwargs):
         if method == "GET" and path == "/api/editor/judge/capabilities":
-            return {"backend":"zoj", "runtime_revision":"test-judge-v1", "online_nodes":1,
+            from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
+            return {"catalog_id":CATALOG_ID, "catalog_digest":CATALOG_DIGEST,
+                    "backend":"zoj", "runtime_revision":"test-judge-v1", "online_nodes":1,
                     "reference_output_protocol":"editor-reference-output-v1", "reference_output_online_nodes":1,
                     "execution":{"protocol":"editor-execute-v1","runtime_revision":"test-execution-v1","online_nodes":1}}
         return real_remote(method, path, *args, **kwargs)

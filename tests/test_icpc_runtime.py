@@ -2,6 +2,7 @@
 import os
 import pytest
 from app.sandbox import Sandbox, SandboxError
+from app.judge_catalog import PROFILES, CATALOG_DIGEST
 from test_sandbox import source
 
 pytestmark = [pytest.mark.sandbox, pytest.mark.skipif(os.environ.get('RUN_SANDBOX_TESTS') != '1', reason='Actual runtime image required')]
@@ -20,7 +21,7 @@ def test_actual_icpc_runtime_accepts_output_and_enforces_limits(problem, name, l
         assert result['status']=='ok' and result['exit_code']==0,result
         assert result['output']==b'42\n' and result['cpu_ms']>0 and result['memory_kb']>0
         # Compilation artifacts must survive a separate execution container.
-        assert (program.artifacts/'program.jar').is_file() if language=='kotlin' else program.command[0]=='/usr/local/bin/pypy3'
+        assert (program.artifacts/'program.jar').is_file() if language=='kotlin' else program.command[0]==PROFILES['pypy3']['run'][0]
         program=sandbox.compile(source(problem,'Loop'+('.kt' if language=='kotlin' else '.py'),loop,language),[])
         result=sandbox.run(program,cpu_ms=350,memory_mb=256)
         assert result['status']=='time-limit',result

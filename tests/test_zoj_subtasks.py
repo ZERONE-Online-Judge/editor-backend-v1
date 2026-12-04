@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 import copy
 import itertools
 import json
@@ -129,7 +130,7 @@ def test_ioi_package_exports_native_metadata_and_keeps_editor_roundtrip(owner, p
                         points=15 if test['index'] < 3 else 70)
         job = Job(problem_id=problem, user_id=row.owner_id, kind='package', status='completed', document=doc,
                   document_hash=document_hash(doc), workspace_version=0, revision=0,
-                  options={'export_format': 'zoj', 'testset': 'tests', 'statement_language': 'korean', 'verify': True})
+                  options={'catalog_id':CATALOG_ID,'catalog_digest':CATALOG_DIGEST,'export_format': 'zoj', 'testset': 'tests', 'statement_language': 'korean', 'verify': True})
         db.add(job); db.flush()
         check_compatibility(doc, job.options)
         build_zoj_package(job, {'tests': list(config['tests'].values())})
@@ -164,7 +165,7 @@ def test_package_merges_same_named_groups_without_merging_their_scores(owner, pr
             prepared[set_name] = [config['tests'][str(index)] for index in config['order']]
         job = Job(problem_id=problem, user_id=row.owner_id, kind='package', status='completed', document=doc,
                   document_hash=document_hash(doc), workspace_version=0, revision=0,
-                  options={'export_format': 'zoj', 'testset': 'tests', 'testsets': ['tests', 'other'],
+                  options={'catalog_id':CATALOG_ID,'catalog_digest':CATALOG_DIGEST,'export_format': 'zoj', 'testset': 'tests', 'testsets': ['tests', 'other'],
                            'statement_language': 'korean', 'verify': True})
         db.add(job); db.flush()
         check_compatibility(doc, job.options)

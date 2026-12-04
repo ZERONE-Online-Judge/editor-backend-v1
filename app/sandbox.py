@@ -1,5 +1,6 @@
 import base64
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -16,8 +17,10 @@ from .config import get_settings
 from .db import uid
 from .schema import safe_name
 from .storage import read_blob
-from .execution_protocol import MAX_FILES_BYTES
-from .runtime_policy import JAVA, JAVAC, PYTHON, with_runtime_limits
+from .execution_protocol import MAX_FILES_BYTES, validate_result
+from .runtime_policy import (JAVA, JAVAC, PYTHON, with_runtime_limits, compilation_plan,
+    prepare_compiler_files, execution_environment, compiler_artifact_executable)
+from .judge_catalog import CATALOG_ID, CATALOG_DIGEST, bundle_profile, profile_for_language, runtime_profile_id, canonical_language
 
 VENDOR = Path(__file__).resolve().parent.parent / "vendor" / "testlib"
 
@@ -44,6 +47,8 @@ class Program:
     language: str
     artifacts: Path
     command: list[str]
+    runtime_profile_id: str = ""
+    catalog_digest: str = ""
 
 
 def compile_once(function):
@@ -82,6 +87,10 @@ class Sandbox:
             identifier = inspected.stdout.strip()
             if inspected.returncode or not re.fullmatch(r"sha256:[a-f0-9]{64}", identifier):
                 raise SandboxError("격리 실행 이미지를 먼저 빌드하세요: " + label)
+            for key, expected in [("zoj.catalog_id", CATALOG_ID), ("zoj.catalog_digest", CATALOG_DIGEST)]:
+                result = subprocess.run(["docker", "image", "inspect", identifier, "--format", '{{ index .Config.Labels "'+key+'" }}'], capture_output=True, text=True, timeout=10)
+                if result.returncode or result.stdout.strip() != expected:
+                    raise SandboxError("runtime_catalog_mismatch")
             self.images[label] = identifier
         return self.images[label]
 
@@ -98,10 +107,16 @@ class Sandbox:
         with execution_budget(self.settings.execution_concurrency, self.check_cancelled):
             return self._execute(*args, **kwargs)
 
-    def _execute(self, folder, command, stdin=b"", cpu_ms=1000, memory_mb=256, output_bytes=1048576, wall_seconds=None, interactive=None, output_file="stdout", image=None, compile_language=None, export_files=None):
+    def _execute(self, folder, command, stdin=b"", cpu_ms=1000, memory_mb=256, output_bytes=1048576, wall_seconds=None, interactive=None, output_file="stdout", image=None, compile_language=None, export_files=None, environment=None, language_profile_id=None, interactor_profile_id=None):
         self.check_cancelled()
         config = {"command": command, "cpu_ms": cpu_ms, "memory_mb": memory_mb, "output_bytes": output_bytes,
                   "wall_seconds": wall_seconds or cpu_ms / 1000 * 5 + 3, "output_file": output_file, "compile_language": compile_language, "export_files": export_files or []}
+        if environment is not None:
+            config["environment"] = environment
+        if language_profile_id is not None:
+            config["language_profile_id"] = language_profile_id
+        if interactor_profile_id is not None:
+            config["interactor_profile_id"] = interactor_profile_id
         if interactive:
             config.update(interactive)
         (folder / ".input").write_bytes(stdin)
@@ -121,14 +136,14 @@ class Sandbox:
                 files[str(path.relative_to(folder))] = {"base64": base64.b64encode(path.read_bytes()).decode("ascii"), "executable": bool(path.stat().st_mode & 0o111)}
         if self.agent_transport:
             result = self.agent_transport.execute(config, files, "renderer" if image == self.settings.render_image else "runtime")
-            return self.restore_result(folder, result, compile_language)
-        payload = json.dumps({"config": config, "files": files}).encode()
+            return self.restore_result(folder, validate_result(result, config), compile_language)
+        payload = json.dumps({"config": config, "files": files, **bundle_profile("editor-"+("renderer" if image == self.settings.render_image else "runtime")+"-v2")}).encode()
         # JSON/base64 belongs to the trusted supervisor, not the user process.
         overhead_mb = 256 + (total * 4 + output_bytes * 3) // 1024**2
         argv = ["docker", "run", "-i", "--name", name, "--network=none", "--read-only", "--cap-drop=ALL",
                 "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=CHOWN", "--cap-add=KILL", "--cap-add=DAC_OVERRIDE", "--security-opt=no-new-privileges",
                 "--pids-limit=128", "--cpus=1", f"--memory={memory_mb + overhead_mb}m", f"--memory-swap={memory_mb + overhead_mb}m",
-                "--ulimit", "nofile=256:256", "--ulimit", "core=0:0", "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m,mode=1777",
+                "--ulimit", ("nofile=1024:1024" if compile_language == "csharp" else "nofile=256:256"), "--ulimit", "core=0:0", "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m,mode=1777",
                 "--volume", "/work", "--workdir=/work", self.resolve_image(image or self.settings.runner_image)]
         process = None
         try:
@@ -153,7 +168,7 @@ class Sandbox:
                     result = {"status": "memory-limit", "cpu_ms": None, "wall_ms": None, "memory_kb": None, "exit_code": 137, "stderr": "컨테이너 OOM으로 자원 계측을 완료하지 못했습니다.", "metrics_available": False}
                 else:
                     raise SandboxError("격리 실행 환경 오류: " + stderr[:4096].decode("utf-8", "replace"))
-            return self.restore_result(folder, result, compile_language)
+            return self.restore_result(folder, validate_result(result, config), compile_language)
         except subprocess.TimeoutExpired:
             raise SandboxError("격리 감독 프로세스 응답 시간이 초과되었습니다.")
         finally:
@@ -179,22 +194,25 @@ class Sandbox:
             if not parts or Path(relative).is_absolute() or any(part in {"..", "."} for part in parts):
                 raise SandboxError("Invalid artifact path")
             for index, part in enumerate(parts):
-                java_class = compile_language in {"java17", "java8"} and index == len(parts) - 1 and part.endswith('.class')
+                java_class = compile_language is not None and profile_for_language(compile_language)["artifact"] == "classes" and index == len(parts) - 1 and part.endswith('.class')
                 if java_class and all(c.isalnum() or c in '_$.' for c in part):
                     continue  # javac creates valid nested-class names with $.
                 safe_name(part)
             target = target_root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(base64.b64decode(encoded, validate=True))
-            target.chmod(0o755 if relative == "program" else 0o644)
+            target.chmod(0o755 if compile_language and compiler_artifact_executable(compile_language, relative) else 0o644)
         self.check_cancelled()
         return result
 
     @compile_once
     def compile(self, source, resources, is_solution=False):
         from .resources import compile_resources
+        source = {**source, "language": canonical_language(source["language"])}
         resources = compile_resources(resources, source["language"], is_solution)
-        cache_key = (source["name"], source["sha256"], source["language"], is_solution)
+        dependencies = [{key: resource.get(key) for key in ("name", "sha256", "kind", "language", "compile_with_solution", "resource_policy")} for resource in resources]
+        cache_key = (source["name"], source["sha256"], runtime_profile_id(source["language"]), is_solution,
+                     CATALOG_DIGEST, source.get("entry_class"), hashlib.sha256(json.dumps(dependencies, sort_keys=True).encode()).hexdigest())
         if cache_key in self.programs:
             return self.programs[cache_key]
         folder = self.new_folder()
@@ -204,37 +222,50 @@ class Sandbox:
         for resource in resources:
             if (resource["kind"] in {"resource", "aux"} or (is_solution and resource.get("compile_with_solution"))) and resource["name"] != name:
                 (folder / safe_name(resource["name"])).write_bytes(read_blob(resource["sha256"]))
-        if language in {"cpp17", "cpp20", "c17", "c99"}:
-            std = {"cpp17": "c++17", "cpp20": "c++20", "c17": "c17", "c99": "c99"}[language]
-            compiler = "gcc" if language in {"c17", "c99"} else "g++"
-            units = [r["name"] for r in resources if is_solution and r.get("compile_with_solution") and r["name"] != name and (r["language"] in ({"c17", "c99"} if language in {"c17", "c99"} else {"cpp17", "cpp20"}) or r["name"].endswith((".a", ".o")))]
-            argv = [compiler, f"-std={std}", "-O2", "-pipe", name, *units, "-o", "program"]
-            cmd = ["./program"]
-        elif language in {"java17", "java8"}:
-            text = (folder / name).read_text()
-            match = re.search(r"public\s+class\s+([A-Za-z_][A-Za-z0-9_]*)", text)
+        profile = profile_for_language(language)
+        entrypoint = "Main"
+        actual_name = name
+        if profile["artifact"] == "classes":
+            text = (folder/name).read_text()
+            match = re.search(r"public\s+(?:final\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)", text)
             classname = match.group(1) if match else Path(name).stem
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", classname):
                 raise SandboxError("Java 클래스명을 확인하세요.")
             actual_name = classname + ".java"
             if actual_name != name:
-                (folder / actual_name).write_bytes(read_blob(source["sha256"]))
-            units = [r["name"] for r in resources if is_solution and r.get("compile_with_solution") and r["language"] in {"java17", "java8"} and r["name"] != actual_name]
-            argv = [JAVAC, "-encoding", "UTF-8", "-J-XX:ActiveProcessorCount=1", "--release", "8" if language == "java8" else "17", "-d", ".", actual_name, *units]
+                (folder/actual_name).write_bytes(read_blob(source["sha256"]))
             package = re.search(r"^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;", text, re.M)
-            entry = source.get("entry_class") or (package.group(1) + "." if package else "") + classname
-            cmd = [JAVA, entry]
-        elif language == "kotlin":
-            units = [r["name"] for r in resources if is_solution and r.get("compile_with_solution") and r["language"] == "kotlin" and r["name"] != name]
-            argv = ["kotlinc", "-J-Xmx512m", "-J-XX:ActiveProcessorCount=1", name, *units, "-include-runtime", "-d", "program.jar"]
-            cmd = [JAVA, "-jar", "program.jar"]
-        elif language in {"python3", "pypy3"}:
-            interpreter = "/usr/local/bin/pypy3" if language == "pypy3" else PYTHON
-            argv = [interpreter, "-m", "py_compile", name]
-            cmd = [interpreter, name]
+            entrypoint = source.get("entry_class") or (package.group(1)+"." if package else "")+classname
+        def same_family(other):
+            if language.startswith("cpp"): return other.startswith("cpp")
+            if language in {"c99", "c11", "c17"}: return other in {"c99", "c11", "c17"}
+            if profile["artifact"] == "classes": return other.startswith("java")
+            if profile["artifact"] == "jar": return other.startswith("kotlin")
+            return other == language and language in {"go", "typescript", "csharp"}
+        units = [r["name"] for r in resources if is_solution and r.get("compile_with_solution")
+                 and r["name"] not in {name, actual_name} and same_family(r["language"])]
+        on_disk = compilation_plan(language, folder, source_name=actual_name, entrypoint=entrypoint)
+        prepare_compiler_files(on_disk)
+        if profile["artifact"] == "directory" and units:
+            project = folder/"Main.csproj"
+            import html
+            project.write_text(project.read_text().replace('</ItemGroup>', ''.join(
+                '<Compile Include="'+html.escape(unit, quote=True)+'"/>' for unit in units)+'</ItemGroup>'))
+        plan = compilation_plan(language, Path("."), source_name=actual_name, entrypoint=entrypoint)
+        argv, cmd = list(plan.compile), list(plan.run)
+        if profile["artifact"] == "classes":
+            argv.extend(["-d", "."])
+        if profile["artifact"] != "directory":
+            argv.extend(units)
+        if argv:
+            result = self.execute(folder, argv, cpu_ms=120000, memory_mb=2048, output_bytes=64*1024*1024,
+                                  wall_seconds=180, compile_language=language,
+                                  environment=execution_environment(language, "/work/run"),
+                                  language_profile_id=plan.profile_id)
         else:
-            raise SandboxError("실행 가능한 언어를 선택하세요.")
-        result = self.execute(folder, argv, cpu_ms=30000, memory_mb=2048, output_bytes=64 * 1024 * 1024, wall_seconds=60, compile_language=language)
+            # Interpreted JavaScript has no compiler stage in the approved catalog.
+            (folder/"run").mkdir(exist_ok=True)
+            result = {"status": "ok", "exit_code": 0}
         if result["status"] != "ok" or result["exit_code"] != 0:
             raise SandboxError(f"{name} 컴파일 실패\n{result['stderr']}\n{result['output'].decode('utf-8', 'replace')[:32768]}")
         for filename in [".output", ".stderr", ".editor-job.json", ".input"]:
@@ -247,7 +278,7 @@ class Sandbox:
         for file in folder.iterdir():
             if file.name != "run" and not file.name.startswith(".") and file.is_file():
                 shutil.copy2(file, artifacts / file.name)
-        program = Program(name, language, artifacts, cmd)
+        program = Program(name, language, artifacts, cmd, runtime_profile_id(language), CATALOG_DIGEST)
         self.programs[cache_key] = program
         return program
 
@@ -263,6 +294,8 @@ class Sandbox:
                 shutil.copy2(file, folder / file.name)
 
     def run(self, program, stdin=b"", args=(), cpu_ms=1000, memory_mb=256, input_file="stdin", output_file="stdout", files=None, output_bytes=1048576):
+        if program.runtime_profile_id != runtime_profile_id(program.language) or program.catalog_digest != CATALOG_DIGEST:
+            raise SandboxError("runtime_profile_mismatch")
         folder = self.new_folder()
         self.copy_program(program, folder)
         for name, content in (files or {}).items():
@@ -270,10 +303,14 @@ class Sandbox:
         if input_file != "stdin":
             (folder / safe_name(input_file)).write_bytes(stdin)
         command = with_runtime_limits(program.command, memory_mb)
-        result = self.execute(folder, [*command, *args], stdin, cpu_ms, memory_mb, output_bytes, output_file=output_file)
+        result = self.execute(folder, [*command, *args], stdin, cpu_ms, memory_mb, output_bytes, output_file=output_file,
+                              environment=execution_environment(program.language, "/work/run"),
+                              language_profile_id=program.runtime_profile_id)
         return result
 
     def interactive(self, program, actor, stdin, answer=b"", cpu_ms=1000, memory_mb=256, output_bytes=1048576):
+        if any(p.runtime_profile_id != runtime_profile_id(p.language) or p.catalog_digest != CATALOG_DIGEST for p in [program, actor]):
+            raise SandboxError("runtime_profile_mismatch")
         folder = self.new_folder()
         solution_dir, interactor_dir = folder / "solution", folder / "interactor"
         solution_dir.mkdir()
@@ -284,5 +321,7 @@ class Sandbox:
         (interactor_dir / "answer").write_bytes(answer)
         command = with_runtime_limits(program.command, memory_mb)
         result = self.execute(folder, command, cpu_ms=cpu_ms, memory_mb=memory_mb, output_bytes=output_bytes,
+            environment=execution_environment(program.language, "/work/solution"),
+            language_profile_id=program.runtime_profile_id, interactor_profile_id=actor.runtime_profile_id,
             interactive={"interactive": True, "interactor_command": [*with_runtime_limits(actor.command, memory_mb), "input", "transcript", "answer"]})
         return result

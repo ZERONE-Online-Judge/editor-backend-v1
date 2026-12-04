@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+from .judge_catalog import CATALOG_ID, CATALOG_DIGEST
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,6 +31,7 @@ def add(archive, job, report):
     report=report or {}
     runtime=report.get('preparation_runtime') or report.get('runtime',{})
     metadata={'format':'zoj-linux-replay-v1','revision':job.revision,'document_hash':job.document_hash,
+              'catalog_id':CATALOG_ID, 'catalog_digest':CATALOG_DIGEST,
               'runtime':runtime,'measured_environment':report.get('replay_environment'),
               'execution_runs':report.get('execution_runs',[]),'verification_runtime':report.get('runtime',{}),'judging_limits':'ZOJ language limits including explicit overrides and disabled correction; offline execution has a distinct runtime',
               'verified_at_export':bool(report.get('verified',False))}
@@ -49,10 +51,16 @@ def add(archive, job, report):
     archive.write(ROOT/'app/execution_protocol.py','replay/engine/execution_protocol.py')
     archive.write(ROOT/'app/resources.py','replay/engine/resources.py')
     archive.write(ROOT/'app/runtime_policy.py','replay/engine/runtime_policy.py')
+    archive.write(ROOT/'app/judge_catalog.py','replay/engine/judge_catalog.py')
     expectations=(ROOT/'app/expectations.py').read_text().replace('from .domain import expanded_tests','from .support import expanded_tests')
     archive.writestr('replay/engine/expectations.py',expectations)
-    for name in ['Dockerfile','execute.py','launch.c','install-zoj-runtimes.sh']:
+    for name in ['Dockerfile','execute.py','launch.c','install-zoj-runtimes.sh',
+                 'runtime_policy.py','execution_protocol.py','judge_catalog.py','toolchains.lock.json',
+                 'install-toolchains.py']:
         archive.write(ROOT/'runner'/name,'replay/runtime/'+name)
+    for path in (ROOT/'runner/runtime-build').rglob('*'):
+        if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
+            archive.write(path,'replay/runtime/runtime-build/'+str(path.relative_to(ROOT/'runner/runtime-build')))
     for path in (ROOT/'vendor/testlib').iterdir():
         if path.is_file(): archive.write(path,'replay/vendor/testlib/'+path.name)
     archive.writestr('README-LINUX.txt',
@@ -69,7 +77,7 @@ def add(archive, job, report):
         'All generated tests, answers, sources, validator, checker, scope tags, and original results are included.\n'
         'The frozen Editor engine preserves its CPU, memory, Java, and resource policies. It is not the separate ZOJ contest-judge runtime.\n'
         'Inspect replay/environment.json and compare CPU, architecture, compiler versions, and image IDs before interpreting timing differences.\n'
-        'Rebuilding a recipe later does not pin apt packages; use the original image ID/archive for environment parity.\n'
+        'The catalog and toolchain source lock are included; system apt packages can still change. Use the recorded image ID/archive for exact environment parity.\n'
         'Timing varies with hardware and load even with the same image. This package is not a proof of timing equivalence.\n'
         'SHA256SUMS detects accidental file changes; it is not a digital signature.\n')
     hashes=[f"{hashlib.sha256(archive.read(name)).hexdigest()}  {name}" for name in archive.namelist() if not name.endswith('/')]

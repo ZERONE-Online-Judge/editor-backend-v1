@@ -54,9 +54,9 @@ def run():
             }
             allocate = 'a,b=map(int,input().split())\nx=bytearray(200*1024*1024)\nfor i in range(0,len(x),4096):\n    x[i]=1\nprint(a+b)\n'
             sources = {
-                'python-auto.py': ('python3', 'TL', 'while True:\n    pass\n'),
+                'python-auto.py': ('python311', 'TL', 'while True:\n    pass\n'),
                 'pypy-disabled.py': ('pypy3', 'TL', 'while True:\n    pass\n'),
-                'python-memory.py': ('python3', 'OK', allocate),
+                'python-memory.py': ('python311', 'OK', allocate),
                 'pypy-memory.py': ('pypy3', 'ML', allocate),
                 'kotlin-override.kt': ('kotlin', 'TL', 'fun main() { var x = 0L; while (true) { x++; if (x == -1L) println(x) } }\n'),
             }

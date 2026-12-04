@@ -1,3 +1,5 @@
+from .judge_catalog import ACTIVE_LANGUAGES, canonical_language, CATALOG_ID, CATALOG_DIGEST
+from .catalog_migration import migrated_document
 import copy
 import hashlib
 import re
@@ -35,7 +37,12 @@ def preparation_status(problem_id: str, user: User = Depends(current_user), db: 
 
 class TemporarySolution(Strict):
     name: str = Field(min_length=1, max_length=100)
-    language: Literal["cpp17", "cpp20", "c17", "c99", "python3", "pypy3", "kotlin", "java17", "java8"] = "python3"
+    language: Literal[tuple(ACTIVE_LANGUAGES)] = "python311"
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def migrate_language(cls, value):
+        return canonical_language(value)
     tag: Literal["OK", "RJ", "TL", "TO", "TM", "WA", "PE", "ML", "NR", "RE"] = "OK"
     content: str = Field(min_length=1, max_length=1048576)
 
@@ -56,6 +63,8 @@ class StressPattern(Strict):
 
 
 class JobOptions(Strict):
+    catalog_id: Literal[CATALOG_ID] = CATALOG_ID
+    catalog_digest: Literal[CATALOG_DIGEST] = CATALOG_DIGEST
     name: str = Field(default="", max_length=120)
     note: str = Field(default="", max_length=8000)
     auto_apply: bool = False
@@ -196,7 +205,9 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
                 capability = FIELDS.get(field)
                 required.add("translate" if capability == "edit_statements" and not has(access, capability) else capability)
     options["permission_requirements"] = sorted(required)
-    options.update(snapshot=snapshot, source_document_hash=document_hash(doc), source_revision=revision,
+    original_document_hash = document_hash(doc)
+    doc = migrated_document(doc)
+    options.update(snapshot=snapshot, original_document_hash=original_document_hash, catalog_id=CATALOG_ID, catalog_digest=CATALOG_DIGEST, source_document_hash=document_hash(doc), source_revision=revision,
                    permission_mode="write" if writer else "translator" if translator_render else "reviewer")
     temporary = []
     if options["temporary_solutions"] and values.kind not in {"verify", "stress"}:
@@ -367,7 +378,8 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
         from .language_limits import effective_limits, exported_limits
         options["judging_policy"] = {"version":1, "time_limit_ms":doc["info"]["time_limit_ms"],
             "memory_limit_mb":doc["info"]["memory_limit_mb"], "language_resource_limits":exported_limits(doc.get("language_resource_limits")),
-            "effective_limits":{language:effective_limits(doc["info"]["time_limit_ms"],doc["info"]["memory_limit_mb"],language,doc.get("language_resource_limits",{}).get(language)) for language in ("cpp17","c99","python3","pypy3","java8","kotlin")}}
+            "catalog_id":CATALOG_ID, "catalog_digest":CATALOG_DIGEST,
+            "effective_limits":{language:effective_limits(doc["info"]["time_limit_ms"],doc["info"]["memory_limit_mb"],language,doc.get("language_resource_limits",{}).get(language)) for language in ACTIVE_LANGUAGES}}
     options["execution_transport"] = "archive" if archive_only else "agent"
     if options["execution_transport"] == "agent":
         from .judge_bridge import capabilities

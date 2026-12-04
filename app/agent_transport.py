@@ -1,3 +1,4 @@
+from .judge_catalog import bundle_profile
 """Editor keeps orchestration and storage; all untrusted execution is queued."""
 import hashlib
 import json
@@ -23,7 +24,8 @@ class AgentTransport:
     def execute(self, config, files, runtime):
         sandbox = self.sandbox
         value = {"format": FORMAT, "operation_id": uuid4().hex, "job_kind": self.context["job_kind"],
-                 "runtime": runtime, "config": config, "files": files}
+                 "runtime": runtime, "config": config, "files": files,
+                 **bundle_profile("editor-renderer-v2" if runtime == "renderer" else "editor-runtime-v2")}
         content = pack(value)
         path = sandbox.root / (value["operation_id"] + ".task.zip")
         path.write_bytes(content)

@@ -14,6 +14,7 @@ from app.domain import document_hash
 from app.zoj_package import build_zoj_package, check_compatibility
 from app.config import get_settings
 from app import zoj
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 
 
 def saved_package(problem, owner, languages=None, default='korean', limits=None):
@@ -27,7 +28,7 @@ def saved_package(problem, owner, languages=None, default='korean', limits=None)
         u=db.get(User,p.owner_id)
         job=Job(problem_id=problem,user_id=u.id,kind='package',status='completed',document=p.document,
                 document_hash=document_hash(p.document),workspace_version=0,revision=0,
-                options={'export_format':'zoj','testset':'tests','statement_language':default,'verify':True})
+                options={'catalog_id':CATALOG_ID,'catalog_digest':CATALOG_DIGEST,'export_format':'zoj','testset':'tests','statement_language':default,'verify':True})
         db.add(job);db.flush()
         package=build_zoj_package(job,{'tests':list(p.document['testsets']['tests']['tests'].values())})
         job.result={'package':package};db.commit()
@@ -83,7 +84,7 @@ def test_all_authored_languages_are_visible_in_native_zoj_fields(owner, problem)
         u = db.get(User, p.owner_id)
         job = Job(problem_id=problem, user_id=u.id, kind='package', status='completed', document=doc,
                   document_hash=document_hash(doc), workspace_version=0, revision=0,
-                  options={'export_format':'zoj','testset':'tests','statement_language':'english','verify':True})
+                  options={'catalog_id':CATALOG_ID,'catalog_digest':CATALOG_DIGEST,'export_format':'zoj','testset':'tests','statement_language':'english','verify':True})
         db.add(job); db.flush()
         package = build_zoj_package(job, {'tests': list(doc['testsets']['tests']['tests'].values())})
         job.result={'package':package}; db.commit()
@@ -151,7 +152,7 @@ def test_selected_sets_merge_into_one_active_zoj_dataset_and_restore_original_se
         doc['testsets']['unused'] = copy.deepcopy(doc['testsets']['tests'])
         job = Job(problem_id=problem, user_id=p.owner_id, kind='package', status='completed', document=doc,
                   document_hash=document_hash(doc), workspace_version=0, revision=0,
-                  options={'export_format': 'zoj', 'testset': 'tests', 'testsets': ['tests', 'tle'],
+                  options={'catalog_id':CATALOG_ID,'catalog_digest':CATALOG_DIGEST,'export_format': 'zoj', 'testset': 'tests', 'testsets': ['tests', 'tle'],
                            'statement_language': 'korean', 'verify': True})
         db.add(job); db.flush()
         package = build_zoj_package(job, {name: list(doc['testsets'][name]['tests'].values()) for name in ['tests', 'tle']})
@@ -174,7 +175,7 @@ def test_selected_sets_merge_into_one_active_zoj_dataset_and_restore_original_se
         Path(os.environ['ZOJ_SELECTED_SETS_ARTIFACT']).write_bytes(path.read_bytes())
 
 
-@pytest.mark.parametrize("mode", ["points", "cpp20_checker"])
+@pytest.mark.parametrize("mode", ["points", "unsupported_checker"])
 def test_export_rejects_unsupported_judging_instead_of_silently_changing_it(owner,problem,mode):
     saved_package(problem,owner)
     state=owner.get('/api/problems/'+problem).json()
@@ -182,7 +183,7 @@ def test_export_rejects_unsupported_judging_instead_of_silently_changing_it(owne
         state['document']['info']['points_enabled']=True
     else:
         state['document']['checker']='validator.cpp'
-        state['document']['files']['validator.cpp']['language']='cpp20'
+        state['document']['files']['validator.cpp']['language']='text'
     response=owner.put('/api/problems/'+problem+'/working-copy',json={'version':state['version'],'document':state['document']})
     assert response.status_code==200
     owner.post('/api/problems/'+problem+'/commit',json={'version':response.json()['version'],'message':'부분점수'})

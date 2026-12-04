@@ -1,3 +1,4 @@
+from .judge_catalog import CATALOG_ID, CATALOG_DIGEST
 """Durable folder snapshots coordinated through the existing package jobs."""
 import copy
 import hashlib
@@ -144,6 +145,7 @@ def snapshot(db, user, root, recursive):
             "status": "pending", "job_id": None, "reused": False, "progress": 0, "error": None}
         try:
             authorize(db, problem.id, user, permission="package")
+            item.update(revision=problem.revision, source_document_hash=document_hash(problem.document))
         except HTTPException as error:
             if error.status_code == 404:
                 item["name"], item["slug"] = "접근할 수 없는 문제", problem.id[:8]
@@ -162,6 +164,7 @@ def create_export(folder_id: str, values: ExportOptions, user: User = Depends(cu
     root = owned_folder(db, user, folder_id, write=False)
     items = snapshot(db, user, root, values.include_descendants)
     options = values.model_dump(exclude={"include_descendants"})
+    options.update(catalog_id=CATALOG_ID,catalog_digest=CATALOG_DIGEST)
     for item in items:
         suffix = ".zoj.zip" if options["export_format"] == "zoj" else "-linux.zip" if options["export_format"] == "linux" else ".zip"
         item["archive_path"] = item.pop("archive_directory") + "/" + component(item["slug"]) + "-" + item["problem_id"] + f"-r{item['revision']}" + suffix

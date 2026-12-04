@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 import copy
 import hashlib
 import json
@@ -22,7 +23,7 @@ def package(problem):
         doc=populate(db,row)
         db.commit()
     return SimpleNamespace(id='f'*32,problem_id=problem,revision=0,document=doc,document_hash='a'*64,
-                           options={'export_format':'linux','verify':False}),{'tests':list(doc['testsets']['tests']['tests'].values())}
+                           options={'catalog_id':CATALOG_ID,'catalog_digest':CATALOG_DIGEST,'export_format':'linux','verify':False}),{'tests':list(doc['testsets']['tests']['tests'].values())}
 
 
 def test_linux_package_freezes_engine_sources_tests_and_environment_without_python_dependencies(problem,tmp_path):
@@ -30,6 +31,11 @@ def test_linux_package_freezes_engine_sources_tests_and_environment_without_pyth
     artifact=build_package(job,sets,{'runtime':{'image_id':'sha256:'+'a'*64},'verified':False})
     assert artifact['format']=='linux' and artifact['filename'].endswith('-linux.zip')
     with zipfile.ZipFile(get_settings().data_dir/'packages'/(job.id+'.zip')) as archive:
+        for name in ['runtime_policy.py','execution_protocol.py','judge_catalog.py',
+                     'toolchains.lock.json','install-toolchains.py',
+                     'runtime-build/install-toolchains.py','runtime-build/toolchains.lock.json']:
+            assert 'replay/runtime/'+name in archive.namelist()
+        assert 'replay/engine/judge_catalog.py' in archive.namelist()
         assert 'replay/runtime/launch.c' in archive.namelist()
         assert 'replay/engine/support.py' in archive.namelist()
         assert 'replay/engine/parallel.py' in archive.namelist()

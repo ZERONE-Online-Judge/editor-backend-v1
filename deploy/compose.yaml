@@ -18,8 +18,8 @@ x-environment: &environment
   EDITOR_FOLDER_EXPORT_MAX_ARCHIVE_BYTES: ${EDITOR_FOLDER_EXPORT_MAX_ARCHIVE_BYTES:-8589934592}
   EDITOR_DATA_DIR: /data
   EDITOR_WORK_DIR: /tmp/editor-work
-  EDITOR_RUNNER_IMAGE: ${EDITOR_RUNNER_IMAGE:-zoj-editor-runtime:v1}
-  EDITOR_RENDER_IMAGE: ${EDITOR_RENDER_IMAGE:-zoj-editor-renderer:v1}
+  EDITOR_RUNNER_IMAGE: ${EDITOR_RUNNER_IMAGE:-zoj-editor-runtime:catalog-f9b6de58b8caffa279232ab5}
+  EDITOR_RENDER_IMAGE: ${EDITOR_RENDER_IMAGE:-zoj-editor-renderer:catalog-f9b6de58b8caffa279232ab5}
   EDITOR_RUNTIME_REVISION: ${EDITOR_RUNTIME_REVISION:-editor-runtime-0.1.2}
   EDITOR_JUDGE_BACKEND: ${EDITOR_JUDGE_BACKEND:-zoj}
   EDITOR_JUDGE_CONCURRENCY: ${EDITOR_JUDGE_CONCURRENCY:-3}
@@ -178,12 +178,12 @@ services:
       - ${EDITOR_STORAGE_ROOT:-/srv/zoj-editor}/config/traffic:/etc/editor-traffic:ro
       - ${EDITOR_STORAGE_ROOT:-/srv/zoj-editor}/tls:/tls:ro
   runtime:
-    image: ${EDITOR_RUNNER_IMAGE:-zoj-editor-runtime:v1}
+    image: ${EDITOR_RUNNER_IMAGE:-zoj-editor-runtime:catalog-f9b6de58b8caffa279232ab5}
     build:
       context: ../runner
     profiles: [images]
   renderer:
-    image: ${EDITOR_RENDER_IMAGE:-zoj-editor-renderer:v1}
+    image: ${EDITOR_RENDER_IMAGE:-zoj-editor-renderer:catalog-f9b6de58b8caffa279232ab5}
     build:
       context: ../runner
       dockerfile: Renderer.Dockerfile
