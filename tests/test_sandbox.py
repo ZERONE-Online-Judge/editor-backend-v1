@@ -28,10 +28,15 @@ def test_python_stdout_and_cpu_metrics(problem):
 def test_code_cannot_modify_supervisor_evidence_or_read_config(problem):
     code='''
 from pathlib import Path
-for name in ['../.output','../.editor-job.json']:
+for name in ['../.solution-metrics','../.editor-job.json']:
     try:
         Path(name).write_text('FAKE')
         raise RuntimeError('wrote supervisor control file')
+    except PermissionError:
+        pass
+    try:
+        Path(name).read_bytes()
+        raise RuntimeError('read supervisor control file')
     except PermissionError:
         pass
 print('SAFE')
@@ -42,6 +47,17 @@ print('SAFE')
         result=sandbox.run(program,memory_mb=64)
         assert result["exit_code"]==0, result
         assert result["output"]==b"SAFE\n"
+    finally:sandbox.close()
+
+
+def test_dev_stdout_can_be_reopened_for_owned_output(problem):
+    code='from pathlib import Path\nPath("/dev/stdout").write_text("REOPENED\\n")\n'
+    sandbox=Sandbox()
+    try:
+        program=sandbox.compile(source(problem,"reopen.py",code),[])
+        result=sandbox.run(program,memory_mb=64)
+        assert result["status"]=="ok" and result["exit_code"]==0, result
+        assert result["output"]==b"REOPENED\n", result
     finally:sandbox.close()
 
 
