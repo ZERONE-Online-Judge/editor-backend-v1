@@ -28,6 +28,7 @@ def make_pipeline(problem, monkeypatch):
         settings = get_settings()
         def __init__(self, check, **kwargs): self.check_cancelled = check
         def resolve_image(self, label): return 'image-digest-v1'
+        def taskfs_metadata(self): return {'taskfs_helper_image_id':'helper-digest-v1','taskfs_policy':'fixed-policy-v1','execution_revision':'execution-v1'}
         def close(self): pass
     monkeypatch.setattr('app.pipeline.Sandbox', FakeSandbox)
     monkeypatch.setattr('app.pipeline.require_agent_job', lambda job: None)

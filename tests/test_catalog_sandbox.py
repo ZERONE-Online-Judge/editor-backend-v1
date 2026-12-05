@@ -96,8 +96,15 @@ def test_only_csharp_compile_raises_the_local_container_descriptor_cap(monkeypat
     monkeypatch.setattr(sandbox.subprocess,"Popen",capture)
     monkeypatch.setattr(sandbox.subprocess,"run",lambda *args,**kwargs:SimpleNamespace(returncode=0,stdout="",stderr=""))
     monkeypatch.setattr(sandbox.get_settings(),"work_dir",tmp_path/"owned-work")
+    class FixedTaskFS:
+        def __init__(self,folder,name,labels,**kw):self.labels=labels
+        def open(self,check):check()
+        def runtime_mounts(self):return []
+        def close(self):pass
+    monkeypatch.setattr(sandbox,"DockerTaskFilesystem",FixedTaskFS)
     instance=sandbox.Sandbox()
     instance.resolve_image=lambda label:"sha256:"+"a"*64
+    instance.taskfs_metadata=lambda:{"taskfs_helper_image_id":"sha256:"+"b"*64}
     try:
         with pytest.raises(RuntimeError,match="captured isolated launch"):
             instance._execute(instance.new_folder(),["synthetic"],compile_language=language)
@@ -105,3 +112,17 @@ def test_only_csharp_compile_raises_the_local_container_descriptor_cap(monkeypat
         instance.close()
     assert expected in calls[0]
     assert "--network=none" in calls[0] and "--read-only" in calls[0] and "--pids-limit=128" in calls[0]
+
+
+def test_old_sdk_with_same_catalog_cannot_bypass_finite_workspace_policy(monkeypatch):
+    from types import SimpleNamespace
+    from app.judge_catalog import CATALOG_ID
+    def inspect(args,**kw):
+        query=args[-1]
+        value=CATALOG_ID if 'zoj.catalog_id' in query else CATALOG_DIGEST if 'zoj.catalog_digest' in query else '' if 'zoj.taskfs.supervisor' in query else 'sha256:'+'a'*64
+        return SimpleNamespace(returncode=0,stdout=value)
+    monkeypatch.setattr(sandbox.subprocess,'run',inspect)
+    engine=sandbox.Sandbox()
+    try:
+        with pytest.raises(sandbox.SandboxError,match='runtime_catalog_mismatch'):engine.resolve_image('old-runtime')
+    finally:engine.close()

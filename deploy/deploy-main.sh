@@ -163,6 +163,7 @@ upper=${slot^^}
 export "EDITOR_${upper}_API_IMAGE=$EDITOR_API_IMAGE" "EDITOR_${upper}_FRONTEND_IMAGE=$EDITOR_FRONTEND_IMAGE" "EDITOR_${upper}_BACKEND_SHA=$backend_sha"
 export EDITOR_RUNNER_IMAGE="zoj-editor-runtime:$backend_sha"
 export EDITOR_RENDER_IMAGE="zoj-editor-renderer:$backend_sha"
+export EDITOR_TASKFS_HELPER_IMAGE="zoj-editor-taskfs:$backend_sha"
 export EDITOR_RUNTIME_REVISION="editor-runtime-$backend_sha"
 api="api-$slot"
 front="frontend-$slot"
@@ -174,6 +175,9 @@ if [[ $component == backend ]]; then
 fi
 "${compose[@]}" config --quiet
 "${compose[@]}" build "$api" "$front"
+if [[ $component == backend ]]; then
+    "${compose[@]}" --profile images build taskfs-helper
+fi
 "${compose[@]}" run --rm --no-deps "$api" python -c '
 from app.config import get_settings
 try:

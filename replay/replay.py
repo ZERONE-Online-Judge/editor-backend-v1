@@ -16,7 +16,7 @@ def replay(args):
     image=args.image or metadata.get('runtime',{}).get('image_id')
     if not image:
         raise ValueError('Specify --image after loading a runtime image, or build replay/runtime as described in README-LINUX.txt')
-    support.configure(image)
+    support.configure(image,getattr(args,"helper_image",None) or metadata.get("runtime",{}).get("taskfs_helper_image_id"))
     doc=json.loads(support.checked('editor.json'))['document']
     info=doc['info']
     if not 250<=info['time_limit_ms']<=15000 or not 4<=info['memory_limit_mb']<=1024:
@@ -109,6 +109,7 @@ def replay(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image',help='Locally available runtime image ID or tag; no automatic build or pull')
+    parser.add_argument('--helper-image',help='Locally prepared trusted taskFS helper image ID or tag')
     parser.add_argument('--solution',action='append',help='Run this solution; repeat to select several')
     parser.add_argument('--testset',help='Select one materialized testset')
     parser.add_argument('--output',default='replay-result.json')

@@ -19,6 +19,7 @@ x-environment: &environment
   EDITOR_DATA_DIR: /data
   EDITOR_WORK_DIR: /tmp/editor-work
   EDITOR_RUNNER_IMAGE: ${EDITOR_RUNNER_IMAGE:-zoj-editor-runtime:catalog-f9b6de58b8caffa279232ab5}
+  EDITOR_TASKFS_HELPER_IMAGE: ${EDITOR_TASKFS_HELPER_IMAGE:-zoj-editor-taskfs:v1}
   EDITOR_RENDER_IMAGE: ${EDITOR_RENDER_IMAGE:-zoj-editor-renderer:catalog-f9b6de58b8caffa279232ab5}
   EDITOR_RUNTIME_REVISION: ${EDITOR_RUNTIME_REVISION:-editor-runtime-0.1.2}
   EDITOR_JUDGE_BACKEND: ${EDITOR_JUDGE_BACKEND:-zoj}
@@ -187,4 +188,11 @@ services:
     build:
       context: ../runner
       dockerfile: Renderer.Dockerfile
+    profiles: [images]
+
+  taskfs-helper:
+    image: ${EDITOR_TASKFS_HELPER_IMAGE:-zoj-editor-taskfs:v1}
+    build:
+      context: ..
+      dockerfile: taskfs/Dockerfile
     profiles: [images]

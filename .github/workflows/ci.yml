@@ -63,8 +63,28 @@ jobs:
           catalog_tag="catalog-$(python -c 'from app.judge_catalog import CATALOG_DIGEST; print(CATALOG_DIGEST[:24])')"
           docker build -t "zoj-editor-runtime:$catalog_tag" runner
           docker build -t "zoj-editor-renderer:$catalog_tag" -f runner/Renderer.Dockerfile runner
+          docker build -t zoj-editor-taskfs:v1 -f taskfs/Dockerfile .
+      - name: Verify finite workspace disk capacity
+        run: python deploy/check_sandbox_disk.py
       - name: Execute real sandbox tests
         run: RUN_SANDBOX_TESTS=1 pytest -q -m sandbox
+      - name: Verify four concurrent finite helpers
+        run: |
+          python deploy/check_sandbox_disk.py
+          catalog_tag="catalog-$(python -c 'from app.judge_catalog import CATALOG_DIGEST; print(CATALOG_DIGEST[:24])')"
+          export EDITOR_RUNNER_IMAGE=$(docker image inspect "zoj-editor-runtime:$catalog_tag" --format '{{.Id}}')
+          export EDITOR_RENDER_IMAGE=$(docker image inspect "zoj-editor-renderer:$catalog_tag" --format '{{.Id}}')
+          export EDITOR_TASKFS_HELPER_IMAGE=$(docker image inspect zoj-editor-taskfs:v1 --format '{{.Id}}')
+          export EDITOR_TASKFS_TEST_ENGINE_SHA=$(sha256sum app/taskfs.py | cut -d' ' -f1)
+          export EDITOR_TASKFS_TEST_OUTPUT_DIR="${{ runner.temp }}/zoj-taskfs-proof"
+          RUN_TASKFS_INTEGRATION_TESTS=1 pytest -q -m taskfs_integration
+      - name: Preserve helper integration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-taskfs-integration
+          path: ${{ runner.temp }}/zoj-taskfs-proof/*.json
+          if-no-files-found: ignore
   deploy:
     needs: [test, blue-green-smoke]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'

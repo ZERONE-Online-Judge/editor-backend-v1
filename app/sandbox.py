@@ -13,6 +13,7 @@ from functools import wraps
 from uuid import uuid4
 from .parallel import execution_budget, check_stopped
 from .workspace_registry import WorkspaceRegistry
+from .taskfs_docker import DockerTaskFilesystem, resolve_helper_image, policy_fingerprint
 from .workspace_cleanup import (recover as recover_workspaces, require_ready as require_workspace_ready,
     register_metadata, cleanup_external, workspace_labels, mark_docker_started, block as block_workspaces)
 from dataclasses import dataclass
@@ -87,6 +88,7 @@ class Sandbox:
             self.compile_lock = threading.RLock()
             self.programs = {}
             self.images = {}
+            self.taskfs_helper_image = None
             self.agent_transport = None
             if self.settings.execution_transport == "agent":
                 from .agent_transport import AgentTransport
@@ -105,12 +107,22 @@ class Sandbox:
             identifier = inspected.stdout.strip()
             if inspected.returncode or not re.fullmatch(r"sha256:[a-f0-9]{64}", identifier):
                 raise SandboxError("격리 실행 이미지를 먼저 빌드하세요: " + label)
-            for key, expected in [("zoj.catalog_id", CATALOG_ID), ("zoj.catalog_digest", CATALOG_DIGEST)]:
+            for key, expected in [("zoj.catalog_id", CATALOG_ID), ("zoj.catalog_digest", CATALOG_DIGEST), ("zoj.taskfs.supervisor", "v1")]:
                 result = subprocess.run(["docker", "image", "inspect", identifier, "--format", '{{ index .Config.Labels "'+key+'" }}'], capture_output=True, text=True, timeout=10)
                 if result.returncode or result.stdout.strip() != expected:
                     raise SandboxError("runtime_catalog_mismatch")
             self.images[label] = identifier
         return self.images[label]
+
+    def taskfs_metadata(self):
+        if self.taskfs_helper_image is None:
+            self.taskfs_helper_image = resolve_helper_image(self.settings.taskfs_helper_image)
+        policy = policy_fingerprint()
+        revision = hashlib.sha256(json.dumps({"images":self.images,
+            "helper_image":self.taskfs_helper_image,"taskfs_policy":policy,
+            "controller":hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},sort_keys=True).encode()).hexdigest()
+        return {"taskfs_helper_image_id":self.taskfs_helper_image,
+                "taskfs_policy":policy,"execution_revision":revision}
 
     def close(self):
         if self._workspace_lease is None:
@@ -170,16 +182,19 @@ class Sandbox:
         payload = json.dumps({"config": config, "files": files, **bundle_profile("editor-"+("renderer" if image == self.settings.render_image else "runtime")+"-v2")}).encode()
         # JSON/base64 belongs to the trusted supervisor, not the user process.
         overhead_mb = 256 + (total * 4 + output_bytes * 3) // 1024**2
-        argv = ["docker", "run", "-i", "--name", name,
-                *(part for key, value in workspace_labels(self.root).items() for part in ("--label", key+"="+value)), "--network=none", "--read-only", "--cap-drop=ALL",
+        taskfs = DockerTaskFilesystem(self.root, name, workspace_labels(self.root),
+            helper_image=self.taskfs_metadata()["taskfs_helper_image_id"])
+        argv = ["docker", "run", "-i", "--init", "--name", name,
+                *(part for key, value in taskfs.labels.items() for part in ("--label", key+"="+value)), "--network=none", "--read-only", "--cap-drop=ALL",
                 "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=CHOWN", "--cap-add=KILL", "--cap-add=DAC_OVERRIDE", "--security-opt=no-new-privileges",
                 "--pids-limit=128", "--cpus=1", f"--memory={memory_mb + overhead_mb}m", f"--memory-swap={memory_mb + overhead_mb}m",
-                "--ulimit", ("nofile=1024:1024" if compile_language == "csharp" else "nofile=256:256"), "--ulimit", "core=0:0", "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m,mode=1777",
-                "--volume", "/work", "--workdir=/work", self.resolve_image(image or self.settings.runner_image)]
+                "--ulimit", ("nofile=1024:1024" if compile_language == "csharp" else "nofile=256:256"), "--ulimit", "core=0:0"]
         process = None
         try:
             self.check_cancelled()
             mark_docker_started(self.root)
+            taskfs.open(self.check_cancelled)
+            argv.extend([*taskfs.runtime_mounts(), "--workdir=/work", self.resolve_image(image or self.settings.runner_image)])
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             deadline = time.monotonic() + config["wall_seconds"] + 15
             first = True
@@ -205,7 +220,11 @@ class Sandbox:
             raise SandboxError("격리 감독 프로세스 응답 시간이 초과되었습니다.")
         finally:
             try:
-                subprocess.run(["docker", "rm", "-fv", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                try:
+                    taskfs.close()
+                except Exception:
+                    block_workspaces(self.settings.work_dir)
+                    raise
             finally:
                 if process:
                     if process.poll() is None:

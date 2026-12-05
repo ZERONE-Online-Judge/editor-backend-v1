@@ -55,7 +55,7 @@ def mark_docker_started(root):
 
 def _owned_containers_stopped(root):
     labels = workspace_labels(root)
-    command = ["docker", "ps", "-aq"]
+    command = ["docker", "ps", "-aq", "--filter", "name=^/editor-run-"]
     for key, value in labels.items():
         command.extend(["--filter", "label="+key+"="+value])
     listing = subprocess.run(command, capture_output=True, text=True, timeout=10)
@@ -88,7 +88,11 @@ def cleanup_external(root):
         if value.get("version") != 1 or value.get("transport") not in {"local", "agent"}:
             return False
         if value["transport"] == "local":
-            return not value.get("docker_started") or _owned_containers_stopped(root)
+            if value.get("docker_started") and not _owned_containers_stopped(root):
+                return False
+            from .taskfs_docker import recover_workspace
+            recover_workspace(root)
+            return True
         # Only the trusted immediate root gets these generated operation ZIPs.
         # Uploaded source/artifact files live in separate nested run folders.
         for path in root.glob("*.task.intent"):
@@ -108,7 +112,7 @@ def cleanup_external(root):
             except Exception:
                 return False
         return True
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return False
 
 

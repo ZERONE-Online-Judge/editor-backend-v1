@@ -48,6 +48,8 @@ class Pipeline:
         self.last_publish = 0
         self.result_lock = threading.RLock()
         runtime = {"backend": "agent" if self.sandbox.agent_transport else "editor", "image": self.sandbox.settings.runner_image, "image_id": self.sandbox.resolve_image(self.sandbox.settings.runner_image), "cpu_measurement": "native-command-and-descendants"}
+        if not self.sandbox.agent_transport:
+            runtime.update(self.sandbox.taskfs_metadata())
         if self.sandbox.agent_transport:
             runtime["runtime_revision"] = context["runtime_revision"]
             runtime.pop("image_id", None)

@@ -49,6 +49,11 @@ def add(archive, job, report):
     archive.write(ROOT/'app/language_limits.py','replay/engine/language_limits.py')
     archive.write(ROOT/'app/parallel.py','replay/engine/parallel.py')
     archive.write(ROOT/'app/workspace_registry.py','replay/engine/workspace_registry.py')
+    for name in ['taskfs.py','taskfs_docker.py']:
+        archive.write(ROOT/'app'/name,'replay/engine/'+name)
+    archive.write(ROOT/'taskfs/Dockerfile','replay/taskfs/Dockerfile')
+    for name in ['taskfs.py','workspace_registry.py']:
+        archive.write(ROOT/'app'/name,'replay/taskfs/app/'+name)
     cleanup=(ROOT/'app/workspace_cleanup.py').read_text().replace('from .config import ', 'from .support import ')
     archive.writestr('replay/engine/workspace_cleanup.py',cleanup)
     archive.write(ROOT/'app/execution_protocol.py','replay/engine/execution_protocol.py')
@@ -74,9 +79,10 @@ def add(archive, job, report):
         'Problem programs execute only in network-disabled Docker sandboxes.\n\n'
         'If the recorded runtime image is present:\n  python3 replay/replay.py\n'
         'Or explicitly select a prepared compatible runtime image:\n  python3 replay/replay.py --image IMAGE_ID\n'
-        'A runtime recipe is included. Prepare it while online if needed:\n  docker build -t zoj-editor-runtime:replay replay/runtime\n'
+        'Runtime and trusted taskFS helper recipes are included. Prepare them while online if needed:\n  docker build -t zoj-editor-runtime:replay replay/runtime\n  docker build -t zoj-editor-taskfs:v1 replay/taskfs\n'
         'For an offline machine, export/load the prepared image with docker save / docker load before replay.\n'
-        'The replay command itself never builds or pulls images.\n'
+        'The replay command itself never builds or pulls images. Use --helper-image to select a prepared helper image.\n'
+        'Each invocation has a 4GiB disk taskFS with at most 65536 filesystem inodes. RAM /tmp128MiB and /dev/shm64MiB remain separate, each capped at 65536 inodes.\n'
         'Options: --solution NAME (repeatable), --testset NAME, --output PATH.\n'
         'Results default to replay-result.json. Exit 0 means scoped expected verdicts match; 1 means mismatch; 2 means an execution/configuration error.\n\n'
         'All generated tests, answers, sources, validator, checker, scope tags, and original results are included.\n'
