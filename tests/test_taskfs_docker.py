@@ -367,3 +367,25 @@ def test_live_helper_lease_release_is_confirmed_before_container_removal(helper,
     with pytest.raises(client.DockerTaskFSError,match='lease release remains active'):manager.close()
     assert ('container',manager.value['helper']) in objects and manager.receipt.exists()
     assert not any(e==('container','rm') for e in events)
+
+
+@pytest.mark.parametrize('stopped', [False, True])
+def test_both_helper_close_paths_request_trusted_diagnostics_only(helper, monkeypatch, stopped):
+    manager, objects, _, _ = helper
+    manager.open()
+    if stopped:
+        objects['container', manager.value['helper']]['State']['Running'] = False
+    original = client.docker
+    close_calls = []
+    def observed(*args, **kwargs):
+        if args[0] in {'exec', 'run'} and 'close' in args:
+            close_calls.append((args, kwargs))
+            assert kwargs['helper_error'] is True
+        else:
+            assert not kwargs.get('helper_error', False)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(client, 'docker', observed)
+    manager.close()
+    assert len(close_calls) == 1
+    assert close_calls[0][1]['timeout'] == (120 if stopped else 90)
+    assert not manager.receipt.exists()

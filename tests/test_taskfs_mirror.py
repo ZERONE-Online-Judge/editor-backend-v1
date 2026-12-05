@@ -12,7 +12,7 @@ def test_helper_build_and_api_guard_use_same_canonical_engine():
     record = json.loads((app / 'taskfs.provenance.json').read_text())
     sources = taskfs_docker.helper_source_hashes()
     assert record['canonical_source'] == 'judge-agent-v1/app/taskfs.py'
-    assert record['canonical_patch_revision'] == '767c6c39fccfe22abb6cca7e7a6368a759101725'
+    assert record['canonical_patch_revision'] == 'e345289b9e7170dcdd3f1ba8e0fe2bec0d422431'
     assert sources['taskfs.py'] == record['sha256']
     dockerfile = (app.parent / 'taskfs/Dockerfile').read_text()
     for name, argument in [('taskfs.py', 'TASKFS_ENGINE_SHA'),

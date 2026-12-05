@@ -34,14 +34,61 @@ def require(value, message):
         raise DockerTaskFSError(message)
 
 
-def docker(*args, missing=False, timeout=20):
+def _trusted_helper_error(stderr):
+    """Parse only bounded infrastructure JSON from a pinned helper image."""
+    taskfs_types = {'TaskFSError', 'TaskFSIdentityError', 'TaskFSUUIDMismatch',
+                    'TaskFSCleanupError', 'TaskFSCapacityError', 'TaskFSCommandError'}
+    other_types = {'OSError', 'FileNotFoundError', 'PermissionError', 'BlockingIOError',
+                   'TimeoutExpired', 'ValueError', 'TypeError', 'JSONDecodeError'}
+    for line in stderr[-8192:].splitlines()[-16:]:
+        try:
+            value = json.loads(line)
+            if (not isinstance(value, dict) or set(value) != {'taskfs_error', 'type', 'causes'}
+                    or value['taskfs_error'] != 'infrastructure'
+                    or value['type'] not in taskfs_types | other_types
+                    or not isinstance(value['causes'], list) or not 1 <= len(value['causes']) <= 6):
+                continue
+            for item in value['causes']:
+                if (not isinstance(item, dict) or not {'type', 'errno'} <= item.keys()
+                        or not item.keys() <= {'type', 'errno', 'message', 'tool', 'returncode'}
+                        or item['type'] not in taskfs_types | other_types):
+                    raise ValueError
+                number = item['errno']
+                if number is not None and (type(number) is not int or not 0 <= number <= 4096):
+                    raise ValueError
+                if 'message' in item:
+                    message = item['message']
+                    if (item['type'] not in taskfs_types or not isinstance(message, str)
+                            or not 1 <= len(message) <= 240
+                            or not re.fullmatch(r'[A-Za-z0-9 _.:=()-]+', message)
+                            or re.search(r'[a-fA-F0-9]{16}', message)):
+                        raise ValueError
+                if item['type'] == 'TaskFSCommandError':
+                    if (item.get('tool') not in {'blkid', 'losetup', 'mount', 'umount', 'findmnt', 'mkfs.ext4'}
+                            or type(item.get('returncode')) is not int
+                            or not -255 <= item['returncode'] <= 255):
+                        raise ValueError
+                elif 'tool' in item or 'returncode' in item:
+                    raise ValueError
+            return value
+        except (ValueError, TypeError, KeyError):
+            continue
+    return None
+
+
+def docker(*args, missing=False, timeout=20, helper_error=False):
     result = subprocess.run(['docker', *args], capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         absent = any(value in result.stderr.lower() for value in
                      ('no such container', 'no such volume', 'no such object'))
         if missing and absent:
             return None
-        raise DockerTaskFSError('TaskFS Docker command failed: ' + ' '.join(args[:2]))
+        error = DockerTaskFSError('TaskFS Docker command failed: ' + ' '.join(args[:2]))
+        detail = _trusted_helper_error(result.stderr) if helper_error else None
+        if detail is not None:
+            error.helper_error = detail
+            error.args = (str(error) + '; helper=' + json.dumps(detail, sort_keys=True),)
+        raise error
     return result.stdout.strip()
 
 
@@ -341,7 +388,7 @@ class DockerTaskFilesystem:
                         'TaskFS helper setup is still active')
             closed_live_helper=item is not None and item.get('State',{}).get('Running')
             if closed_live_helper:
-                raw = docker('exec',helper,*self._helper_args('close'),timeout=90)
+                raw = docker('exec',helper,*self._helper_args('close'),timeout=90,helper_error=True)
             else:
                 # A controller/host crash may stop the helper but leave its
                 # durable pool state and loop association. A new trusted
@@ -355,7 +402,7 @@ class DockerTaskFilesystem:
                     '--label',LABEL+'role=helper','--privileged','--network=none','--read-only',
                     '--pids-limit=64','--memory=256m','--memory-swap=256m','--cpus=1',
                     '--mount','type=volume,src='+self.value['pool_volume']+',dst=/state,volume-nocopy',
-                    self.value['helper_image'],*self._helper_args('close'),timeout=120)
+                    self.value['helper_image'],*self._helper_args('close'),timeout=120,helper_error=True)
                 remove_container(recovery,self.labels,self.value['helper_image'])
             result = json.loads(raw)
             require(result == {'closed':True,'token':self.token}, 'TaskFS helper close is unconfirmed')
