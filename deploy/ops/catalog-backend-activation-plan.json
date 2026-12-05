@@ -1,0 +1,19 @@
+{
+  "schema": "zoj-editor-catalog-activation/v1",
+  "component": "backend",
+  "repository": "ZERONE-Online-Judge/editor-backend-v1",
+  "activation_approved": true,
+  "root_go_reference": "Root explicit service activation GO: service-activation-root-go.json",
+  "root_proof_sha256": "8901e55787b82c772472950641c83d1b5536c17700098a0b9ecd7813c1dcd8c9",
+  "target_main_sha": "6e0651760d02d2bef44d9098fb5625aee0a82509",
+  "tested_feature_sha": "a866153e11d6910a05bee4db447bdd3d9b98cbb1",
+  "expected_tree": "d43b17d5b2825f8584a50353d3875a0cd7c87827",
+  "tested_ci_run": 47491199372,
+  "maintenance_origin": "http://10.10.10.118:8090",
+  "release_owned_hold": true,
+  "automatic_old_writer_restart": false,
+  "duplicate_main_ci_run": 47508014274,
+  "duplicate_main_ci_cancel": false,
+  "failed_main_deploy_job": 145652762793,
+  "scope": "Exact reviewed handoff followed by the unmodified normal Main backend coordinator and configure-problems stage/finish/rollback. The temporary origin bypasses only the public maintenance proxy. No permanent variables/config/NPM changes."
+}

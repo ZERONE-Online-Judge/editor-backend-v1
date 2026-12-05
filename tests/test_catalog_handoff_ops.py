@@ -123,6 +123,8 @@ def test_release_approval_requires_exact_root_proofs_and_target_commit(field,val
 
 def test_default_inspect_cannot_release_or_reuse_handoff_approval():
  plan=json.loads((OPS/'catalog-handoff-plan.json').read_bytes())
+ # Inspect authorization remains read-only even after this release's plan advances.
+ plan.update(approved_phase='inspect',mutations_approved=False,release_approved=False)
  h.validate_plan(plan,'inspect')
  assert plan['mutations_approved']is False
  with pytest.raises(q.OpsError):h.validate_plan(plan,'handoff')

@@ -1,0 +1,107 @@
+name: Reviewed Editor backend activation (ops only)
+on:
+  push:
+    branches: [ops/catalog-activate-backend-20261205]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  activate:
+    if: github.ref == 'refs/heads/ops/catalog-activate-backend-20261205'
+    runs-on: [self-hosted, zoj-editor, editor-backend]
+    environment: production
+    timeout-minutes: 100
+    concurrency:
+      group: editor-backend-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: ops
+      - name: Verify exact Main and the fully tested feature tree
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          umask 077
+          ops_dir="$RUNNER_TEMP/zoj-editor-activation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -m 700 -- "$ops_dir"
+          python3 ops/deploy/ops/catalog_activation.py --component backend \
+            --plan ops/deploy/ops/catalog-backend-activation-plan.json \
+            --handoff-plan ops/deploy/ops/catalog-handoff-plan.json \
+            --output "$ops_dir/guard.json"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.guard.outputs.target_main_sha }}
+          persist-credentials: false
+          path: release
+      - name: Confirm the normal coordinator checkout
+        shell: bash
+        run: |
+          test "$(git -C release rev-parse HEAD)" = '${{ steps.guard.outputs.target_main_sha }}'
+          test "$(git -C release rev-parse 'HEAD^{tree}')" = '${{ steps.guard.outputs.expected_tree }}'
+          test -z "$(git -C release status --porcelain)"
+      - name: Release only the explicitly approved owned hold
+        id: handoff
+        shell: bash
+        run: |
+          umask 077
+          ops_dir="$RUNNER_TEMP/zoj-editor-activation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          python3 ops/deploy/ops/catalog_handoff.py --phase handoff \
+            --plan ops/deploy/ops/catalog-handoff-plan.json \
+            --output "$ops_dir/handoff.json" \
+            > /dev/null 2> "$ops_dir/handoff.stderr"
+      - name: Verify the optional frontend release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAIRED_FRONTEND_SHA: ''
+          PAIRED_FRONTEND_RUN: ''
+        run: python3 deploy/verify-paired-frontend.py
+      - name: Consume an explicitly staged Problems bridge
+        id: problems
+        working-directory: release
+        run: python3 deploy/configure-problems.py stage --receipt "$RUNNER_TEMP/editor-problems-stage.json"
+      - name: Deploy the tested main commit with the normal coordinator
+        id: deploy_main
+        working-directory: release
+        env:
+          PAIRED_FRONTEND_SHA: ''
+          EDITOR_DEPLOY_PUBLIC_ORIGIN: http://10.10.10.118:8090
+        run: bash deploy/deploy-main.sh backend '${{ steps.guard.outputs.target_main_sha }}' "$PAIRED_FRONTEND_SHA"
+      - name: Complete Problems bridge provisioning
+        if: steps.deploy_main.outcome == 'success'
+        working-directory: release
+        run: python3 deploy/configure-problems.py finish --receipt "$RUNNER_TEMP/editor-problems-stage.json"
+      - name: Restore Problems settings after a failed deployment
+        if: failure() && steps.problems.outcome == 'success' && steps.deploy_main.outcome != 'success'
+        working-directory: release
+        run: python3 deploy/configure-problems.py rollback --receipt "$RUNNER_TEMP/editor-problems-stage.json"
+      - name: Preserve only the encrypted handoff evidence
+        if: always()
+        shell: bash
+        run: |
+          umask 077
+          ops_dir="$RUNNER_TEMP/zoj-editor-activation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if test -s "$ops_dir/handoff.json"; then
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER \
+              -in "$ops_dir/handoff.json" -out "$ops_dir/handoff.cms" \
+              ops/deploy/ops/catalog-readiness-recipient.pem
+          fi
+      - name: Upload encrypted handoff evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-catalog-activation-handoff-encrypted
+          path: ${{ runner.temp }}/zoj-editor-activation-${{ github.run_id }}-${{ github.run_attempt }}/handoff.cms
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Remove owned runner temporary plaintext only
+        if: always()
+        shell: bash
+        run: |
+          ops_dir="$RUNNER_TEMP/zoj-editor-activation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          for name in guard.json handoff.json handoff.stderr handoff.cms; do rm -f -- "$ops_dir/$name"; done
+          if test -d "$ops_dir"; then rmdir -- "$ops_dir"; fi
