@@ -10,7 +10,11 @@ import stat
 import time
 import threading
 from functools import wraps
+from uuid import uuid4
 from .parallel import execution_budget, check_stopped
+from .workspace_registry import WorkspaceRegistry
+from .workspace_cleanup import (recover as recover_workspaces, require_ready as require_workspace_ready,
+    register_metadata, cleanup_external, workspace_labels, mark_docker_started, block as block_workspaces)
 from dataclasses import dataclass
 from pathlib import Path
 from .config import get_settings
@@ -63,21 +67,35 @@ def compile_once(function):
 class Sandbox:
     def __init__(self, check_cancelled=lambda: None, remote_context=None):
         self.settings = get_settings()
+        if self.settings.execution_transport == "agent" and not remote_context:
+            raise SandboxError("채점 에이전트 실행 문맥이 필요합니다.")
         self.settings.work_dir.mkdir(parents=True, exist_ok=True)
-        self.root = Path(tempfile.mkdtemp(prefix="editor-", dir=self.settings.work_dir)).resolve()
-        def check():
-            check_stopped()
-            check_cancelled()
-        self.check_cancelled = check
-        self.compile_lock = threading.RLock()
-        self.programs = {}
-        self.images = {}
-        self.agent_transport = None
-        if self.settings.execution_transport == "agent":
-            if not remote_context:
-                raise SandboxError("채점 에이전트 실행 문맥이 필요합니다.")
-            from .agent_transport import AgentTransport
-            self.agent_transport = AgentTransport(self, remote_context)
+        recover_workspaces(self.settings.work_dir)
+        require_workspace_ready(self.settings.work_dir)
+        self._workspace_registry = WorkspaceRegistry(self.settings.work_dir)
+        self.root = self._workspace_registry.root / ("editor-" + uuid4().hex)
+        self._workspace_lease = self._workspace_registry.lease(self.root, "editor")
+        self._workspace_lease.__enter__()
+        try:
+            self.root.mkdir(mode=0o700)
+            register_metadata(self.root, self.settings.execution_transport, remote_context)
+            def check():
+                require_workspace_ready(self.settings.work_dir)
+                check_stopped()
+                check_cancelled()
+            self.check_cancelled = check
+            self.compile_lock = threading.RLock()
+            self.programs = {}
+            self.images = {}
+            self.agent_transport = None
+            if self.settings.execution_transport == "agent":
+                from .agent_transport import AgentTransport
+                self.agent_transport = AgentTransport(self, remote_context)
+        except BaseException:
+            shutil.rmtree(self.root, ignore_errors=True)
+            self._workspace_lease.__exit__(None, None, None)
+            self._workspace_lease = None
+            raise
 
     def resolve_image(self, label):
         if self.agent_transport:
@@ -95,7 +113,19 @@ class Sandbox:
         return self.images[label]
 
     def close(self):
-        shutil.rmtree(self.root, ignore_errors=True)
+        if self._workspace_lease is None:
+            return
+        try:
+            if not cleanup_external(self.root):
+                raise SandboxError("이전 격리 실행을 정리하지 못했습니다. 정리를 확인한 뒤 다시 실행하세요.")
+            if self.root.exists():
+                shutil.rmtree(self.root)
+        except BaseException:
+            block_workspaces(self.settings.work_dir)
+            raise
+        finally:
+            self._workspace_lease.__exit__(None, None, None)
+            self._workspace_lease = None
 
     def new_folder(self):
         path = self.root / uid()
@@ -140,7 +170,8 @@ class Sandbox:
         payload = json.dumps({"config": config, "files": files, **bundle_profile("editor-"+("renderer" if image == self.settings.render_image else "runtime")+"-v2")}).encode()
         # JSON/base64 belongs to the trusted supervisor, not the user process.
         overhead_mb = 256 + (total * 4 + output_bytes * 3) // 1024**2
-        argv = ["docker", "run", "-i", "--name", name, "--network=none", "--read-only", "--cap-drop=ALL",
+        argv = ["docker", "run", "-i", "--name", name,
+                *(part for key, value in workspace_labels(self.root).items() for part in ("--label", key+"="+value)), "--network=none", "--read-only", "--cap-drop=ALL",
                 "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=CHOWN", "--cap-add=KILL", "--cap-add=DAC_OVERRIDE", "--security-opt=no-new-privileges",
                 "--pids-limit=128", "--cpus=1", f"--memory={memory_mb + overhead_mb}m", f"--memory-swap={memory_mb + overhead_mb}m",
                 "--ulimit", ("nofile=1024:1024" if compile_language == "csharp" else "nofile=256:256"), "--ulimit", "core=0:0", "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m,mode=1777",
@@ -148,6 +179,7 @@ class Sandbox:
         process = None
         try:
             self.check_cancelled()
+            mark_docker_started(self.root)
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             deadline = time.monotonic() + config["wall_seconds"] + 15
             first = True

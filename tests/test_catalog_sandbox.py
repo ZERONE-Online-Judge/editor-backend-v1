@@ -94,12 +94,14 @@ def test_only_csharp_compile_raises_the_local_container_descriptor_cap(monkeypat
         calls.append(args)
         raise RuntimeError("captured isolated launch")
     monkeypatch.setattr(sandbox.subprocess,"Popen",capture)
-    monkeypatch.setattr(sandbox.subprocess,"run",lambda *args,**kwargs:SimpleNamespace(returncode=0))
-    instance=sandbox.Sandbox.__new__(sandbox.Sandbox)
-    instance.check_cancelled=lambda:None;instance.agent_transport=None
-    instance.settings=SimpleNamespace(render_image="renderer",runner_image="runtime")
+    monkeypatch.setattr(sandbox.subprocess,"run",lambda *args,**kwargs:SimpleNamespace(returncode=0,stdout="",stderr=""))
+    monkeypatch.setattr(sandbox.get_settings(),"work_dir",tmp_path/"owned-work")
+    instance=sandbox.Sandbox()
     instance.resolve_image=lambda label:"sha256:"+"a"*64
-    with pytest.raises(RuntimeError,match="captured isolated launch"):
-        instance._execute(tmp_path,["synthetic"],compile_language=language)
+    try:
+        with pytest.raises(RuntimeError,match="captured isolated launch"):
+            instance._execute(instance.new_folder(),["synthetic"],compile_language=language)
+    finally:
+        instance.close()
     assert expected in calls[0]
     assert "--network=none" in calls[0] and "--read-only" in calls[0] and "--pids-limit=128" in calls[0]

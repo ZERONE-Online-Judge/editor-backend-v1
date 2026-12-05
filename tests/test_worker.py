@@ -204,3 +204,14 @@ def test_failed_scheduler_removes_readiness_and_drain_markers(control, monkeypat
     with pytest.raises(RuntimeError, match="scheduler failed"):
         worker.main()
     assert not worker.READY_MARKER.exists() and not worker.DRAIN_MARKER.exists()
+
+
+def test_unverified_workspace_recovery_keeps_durable_jobs_unclaimed(control, monkeypatch):
+    stop, _, _, _ = control
+    monkeypatch.setattr(worker, "maintenance", lambda: False)
+    monkeypatch.setattr(worker, "claim_job", lambda: pytest.fail("Claimed during unresolved cleanup"))
+    def wait(_):
+        assert not worker.READY_MARKER.exists()
+        stop.set()
+    monkeypatch.setattr(stop, "wait", wait)
+    worker.main()
