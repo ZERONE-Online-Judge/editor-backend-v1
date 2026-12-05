@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 
 from .constraint_bounds import parse_statement, parse_validator
 from .storage import blob_path
+from .judge_catalog import PROFILES
 
 MAX_ROWS = 200
 MAX_EVIDENCE = 8
@@ -43,7 +44,7 @@ def compare_constraints(doc):
     available = False
     if not validator:
         notices.append({'code': 'validator_missing', 'message': '선택한 Validator 소스가 없어 지문 범위와 비교하지 못했습니다.'})
-    elif validator['language'] not in {'cpp17', 'cpp20'}:
+    elif PROFILES.get(validator['language'], {}).get('monacoLanguage') != 'cpp':
         notices.append({'code': 'validator_language_unsupported', 'message': f"{validator['language']} Validator는 정적 정수 범위 비교를 지원하지 않습니다."})
     else:
         try:

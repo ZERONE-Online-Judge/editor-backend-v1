@@ -1,3 +1,4 @@
+from .judge_catalog import ACTIVE_LANGUAGES, LEGACY_LANGUAGES, canonical_language, language_label, assignment_profile, runtime_profile_id, CATALOG_ID, CATALOG_DIGEST
 """Final solution verification and preparation on authorized judge agents."""
 import base64
 import hashlib
@@ -30,7 +31,7 @@ from .judge_requests import request_with_retry
 from .scoring import score_results
 
 router = APIRouter(prefix="/api", tags=["judge environment"])
-LANGUAGES = {"cpp17": "cpp17", "python3": "python311", "c99": "c99", "java8": "java8", "pypy3": "pypy3", "kotlin": "kotlin"}
+LANGUAGES = {language: canonical_language(language) for language in LEGACY_LANGUAGES}
 VERDICTS = {"accepted": "AC", "wrong_answer": "WA", "compile_error": "CE", "runtime_error": "RE",
             "time_limit_exceeded": "TLE", "memory_limit_exceeded": "MLE", "output_limit_exceeded": "OLE",
             "system_error": "JUDGE_ERROR", "cancelled": "JUDGE_ERROR"}
@@ -40,16 +41,20 @@ ACTIVE = {"uploading", "waiting", "preparing", "judging"}
 def capabilities(user):
     if core_judge.enabled():
         runtime = core_judge.request("GET", "/capabilities", timeout=15)
+        if (runtime.get("catalog_id"), runtime.get("catalog_digest")) != (CATALOG_ID, CATALOG_DIGEST):
+            fail("runtime_catalog_mismatch", "새 채점 언어 환경이 준비되지 않았습니다.", 503)
         return {
             **runtime, "backend": "zoj", "execution": runtime,
             "full_suite_protocol": "editor-judge-full-v1",
             "subtask_protocol": "zoj-judge-subtasks-v1",
             "reference_output_protocol": "editor-reference-output-v1",
-            "languages": list(LANGUAGES.values()), "standard_io_only": True,
+            "languages": list(ACTIVE_LANGUAGES), "standard_io_only": True,
         }
     result = remote("GET", "/api/editor/judge/capabilities", user, timeout=15)
     if result.get("backend") != "zoj" or not isinstance(result.get("runtime_revision"), str):
         fail("judge_protocol_invalid", "ZOJ 채점 연결의 응답 형식이 올바르지 않습니다.", 502)
+    if (result.get("catalog_id"), result.get("catalog_digest")) != (CATALOG_ID, CATALOG_DIGEST):
+        fail("runtime_catalog_mismatch", "새 채점 언어 환경이 준비되지 않았습니다.", 503)
     return result
 
 
@@ -86,7 +91,7 @@ def compatible(doc, options, kind):
     selected = list(doc["solutions"]) if kind == "package" else options["solutions"] or list(doc["solutions"])
     if kind == "stress":
         selected = list(dict.fromkeys([options["reference"] or next((name for name,source in doc["solutions"].items() if source["tag"] == "MA"), ""), *options["candidates"]]))
-    labels = {"cpp17":"C++17", "cpp20":"C++20", "c17":"C17", "c99":"C99", "python3":"Python 3.11", "java17":"Java 17", "java8":"Java 8", "pypy3":"PyPy 3.11 (8.0.1)", "kotlin":"Kotlin 1.9.24"}
+    labels = {key: language_label(canonical_language(key)) for key in LEGACY_LANGUAGES}
     for name in dict.fromkeys(selected):
         s = doc["solutions"][name]
         if s["tag"] == "NR":
@@ -97,11 +102,11 @@ def compatible(doc, options, kind):
             issues.append(f"{name}: ZOJ 실제 채점은 PE 기대 판정을 지원하지 않습니다.")
     unsupported_checker = None
     checker = doc["files"].get(doc["checker"])
-    if checker and checker["language"] not in {"cpp17", "c99", "python3"}:
+    if checker and checker["language"] not in LANGUAGES:
         label = labels.get(checker["language"], checker["language"])
         unsupported_checker = {"name": doc["checker"], "language": checker["language"], "label": label,
-            "supported_languages": [labels[key] for key in ("cpp17", "c99", "python3")]}
-        issues.append(f"Checker {doc['checker']}의 현재 언어는 {label}입니다. ZOJ Checker는 C++17·C99·Python 3.13을 지원합니다.")
+            "supported_languages": [labels[key] for key in ACTIVE_LANGUAGES]}
+        issues.append(f"Checker {doc['checker']}의 현재 언어는 {label}입니다. 지원 언어 표에 있는 현재 언어를 선택해 주세요.")
     if unsupported or issues:
         issues = list(dict.fromkeys(issues))
         if unsupported_checker and not unsupported and len(issues) == 1:
@@ -116,7 +121,7 @@ def compatible(doc, options, kind):
         guidance.append("지원하는 언어·문제 설정으로 수정한 뒤 검증하세요. 언어 표준을 자동으로 바꾸지 않습니다.")
         fail("judge_incompatible", message, 400, issues=issues, unsupported_solutions=unsupported,
              unsupported_checker=unsupported_checker,
-             supported_languages=[{"language":key,"label":labels[key]} for key in LANGUAGES],
+             supported_languages=[{"language":key,"label":labels[key]} for key in ACTIVE_LANGUAGES],
              guidance=" ".join(guidance),
              suggested_backend="zoj")
 
@@ -130,11 +135,11 @@ def judge_files(pipeline, name):
     source = pipeline.doc["solutions"][name]
     blobs = {source["sha256"]: blob_path(source["sha256"])}
     resources, resource_names = [], set()
-    def resource(filename, path, role):
+    def resource(filename, path, role, language=None):
         with path.open("rb") as stream:
             sha = hashlib.file_digest(stream, "sha256").hexdigest()
         blobs[sha] = path
-        resources.append({"name": filename, "role": role, "sha256": sha})
+        resources.append({"name": filename, "role": role, "sha256": sha, **({"source_language": canonical_language(language), "runtime_profile_id": runtime_profile_id(canonical_language(language))} if language else {})})
         resource_names.add(filename)
     checker = pipeline.doc["checker"]
     if checker.startswith("std::"):
@@ -142,9 +147,9 @@ def judge_files(pipeline, name):
         checker_name = "std-" + filename
         while checker_name in pipeline.doc["files"]:
             checker_name = "_" + checker_name
-        resource(checker_name, VENDOR / filename, "checker")
+        resource(checker_name, VENDOR / filename, "checker", "cpp17")
     else:
-        resource(checker, blob_path(pipeline.doc["files"][checker]["sha256"]), "checker")
+        resource(checker, blob_path(pipeline.doc["files"][checker]["sha256"]), "checker", pipeline.doc["files"][checker]["language"])
     resource("testlib.h", VENDOR / "testlib.h", "package-resource")
     for filename, f in pipeline.doc["files"].items():
         if (f["kind"] == "resource" or f["kind"] == "aux" and f.get("attach_to_build") is not False) and filename not in resource_names:
@@ -191,7 +196,7 @@ def archive(pipeline, name, set_name, tests, attempt):
     if sum(path.stat().st_size for path in blobs.values()) > MAX_JUDGE_CONTENT_BYTES:
         raise SandboxError("ZOJ 채점 묶음의 원본 자료 한도를 초과했습니다.")
     operation = hashlib.sha256(json.dumps([pipeline.job.id, name, set_name, [t["index"] for t in tests], attempt], separators=(",", ":")).encode()).hexdigest()[:32]
-    manifest = {"format": "zoj-editor-judge-v1", "operation_id": operation,
+    manifest = {"format": "zoj-editor-judge-v1", **assignment_profile(LANGUAGES[source["language"]]), "operation_id": operation,
                 "collect_all_results": True,
                 "project_id": pipeline.job.problem_id, "context_hash": pipeline.job.document_hash,
                 "source": {"name": name, "language": LANGUAGES[source["language"]], "sha256": source["sha256"]},

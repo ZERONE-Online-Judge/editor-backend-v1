@@ -21,7 +21,7 @@ def populate(db, problem):
     doc["files"]["gen.cpp"] = source("gen.cpp", GENERATOR)
     doc["validator"] = "validator.cpp"
     doc["solutions"]["main.cpp"] = {**source("main.cpp", MAIN), "tag": "MA", "extra_tags": {}}
-    doc["solutions"]["wrong.py"] = {**source("wrong.py", WRONG, "python3"), "tag": "WA", "extra_tags": {}}
+    doc["solutions"]["wrong.py"] = {**source("wrong.py", WRONG, "python311"), "tag": "WA", "extra_tags": {}}
     for index, inp, ans, sample in [(1,"1 2\n","3\n",True),(2,"-10 20\n","10\n",False),(3,"1000000000 1000000000\n","2000000000\n",False)]:
         doc["testsets"]["tests"]["tests"][str(index)] = {"index":index,"input_sha":put_blob(db, problem.id, inp.encode())["sha256"],"answer_sha":put_blob(db, problem.id, ans.encode())["sha256"],"command":"","group":"","points":0,"description":"예제" if sample else "경계값 검사","sample":sample}
     for index, inp, expected in [(1,"1 2\n","VALID"),(2,"1000000001 1\n","INVALID")]:

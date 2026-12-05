@@ -59,7 +59,7 @@ def main():
             doc['info'].update(name='Temporary judge integration check', time_limit_ms=500, memory_limit_mb=32)
             extra = {
                 'main.c': ('c99', 'OK', '#include <stdio.h>\nint main(){long long a,b;scanf("%lld%lld",&a,&b);printf("%lld\\n",a+b);}\n'),
-                'main.py': ('python3', 'OK', 'a,b=map(int,input().split())\nprint(a+b)\n'),
+                'main.py': ('python311', 'OK', 'a,b=map(int,input().split())\nprint(a+b)\n'),
                 'Main.java': ('java8', 'OK', 'import java.util.Scanner; public class Main { public static void main(String[] a){ Scanner s=new Scanner(System.in);System.out.println(s.nextLong()+s.nextLong());}}\n'),
                 'tle.cpp': ('cpp17', 'TL', 'int main(){volatile unsigned long long x=0;while(true){++x;}}\n'),
                 'memory.cpp': ('cpp17', 'ML', '#include <vector>\n#include <cstdlib>\n#include <cstring>\nint main(){std::vector<void*> p;while(true){void* q=malloc(65536);if(!q)return 1;memset(q,123,65536);p.push_back(q);}}\n'),

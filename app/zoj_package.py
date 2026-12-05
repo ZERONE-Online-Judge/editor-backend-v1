@@ -1,3 +1,5 @@
+from .judge_catalog import ACTIVE_LANGUAGES, CATALOG_ID, CATALOG_DIGEST, canonical_language, runtime_profile_id
+from .catalog_migration import migrated_document
 from .language_limits import exported_limits
 """ZOJ problem ZIP v1 adapter. Do not silently change judging semantics."""
 import copy
@@ -68,8 +70,8 @@ def check_compatibility(doc, options):
     if any(f.get("resource_policy") for f in doc["files"].values()):
         issues.append("언어·대상별 리소스 정책은 Editor 또는 재현용 패키지로 내보내세요. ZOJ 문제 ZIP은 이 컴파일 정책을 지원하지 않습니다.")
     checker = doc["files"].get(doc["checker"])
-    if checker and checker["language"] not in {"cpp17", "c17", "c99", "python3"}:
-        issues.append("ZOJ checker는 C++17·C·Python 소스만 지원합니다. 해당 언어로 검증하세요.")
+    if checker and canonical_language(checker["language"]) not in ACTIVE_LANGUAGES:
+        issues.append("ZOJ checker는 현재 지원 언어로 작성한 소스가 필요합니다.")
     if options["statement_language"] not in doc["statements"]:
         issues.append("내보낼 지문 언어를 선택하세요.")
     try:
@@ -85,6 +87,8 @@ def check_compatibility(doc, options):
 
 
 def build_zoj_package(job, testsets):
+    from .catalog_migration import require_job_catalog
+    require_job_catalog(job)
     check_compatibility(job.document, job.options)
     settings = get_settings()
     selected = selected_testsets(job.document, job.options, "package") if job.options.get("testsets") is not None else [job.options["testset"]]
@@ -128,7 +132,7 @@ def build_zoj_package(job, testsets):
             identifier = f"asset-{index}"
             manifest["assets"].append({"id": identifier, "file": path, "original_filename": name,
                 "mime_type": mimetypes.guess_type(name)[0] or "application/octet-stream", "category": category,
-                "asset_status": "active", "created_at": created, **({"source_language": language} if language else {})})
+                "asset_status": "active", "created_at": created, **({"source_language": canonical_language(language), "runtime_profile_id": runtime_profile_id(canonical_language(language))} if language else {})})
             return identifier
         images = {}
         generators = {t.get("command", "").split()[0] for tests in testsets.values() for t in tests if t.get("command")}
@@ -140,12 +144,12 @@ def build_zoj_package(job, testsets):
                 category = "package-files/generator"
             else:
                 category = ("editorial-assets" if name in private_images else "assets") if source["kind"] == "statement" else "package-files/package-resource"
-            aid = asset(name, read_blob(source["sha256"]), category)
+            aid = asset(name, read_blob(source["sha256"]), category, source["language"] if role == "checker" else None)
             if source["kind"] == "statement":
                 images[name] = "asset://" + aid
         if doc["checker"].startswith("std::"):
             name = doc["checker"].removeprefix("std::") + ".cpp"
-            asset("std-" + name, (VENDOR / name).read_bytes(), "package-files/checker")
+            asset("std-" + name, (VENDOR / name).read_bytes(), "package-files/checker", "cpp17")
         asset("testlib.h", (VENDOR / "testlib.h").read_bytes(), "package-files/package-resource")
         asset("TESTLIB-LICENSE", (VENDOR / "LICENSE").read_bytes(), "package-files/package-resource")
         status = {"MA": "accepted", "OK": "accepted", "WA": "wrong_answer", "TL": "time_limit_exceeded", "ML": "memory_limit_exceeded"}
@@ -208,7 +212,7 @@ def build_zoj_package(job, testsets):
             return "<!--ZOJ_META:" + json.dumps(meta, ensure_ascii=False).replace("-->", "\\u002d\\u002d>") + "-->\n" + "".join(body)
         manifest["problem"] = {"problem_code": "A", "title": statement["name"] or doc["info"]["name"],
             "statement": statement_text(statement), "editorial": rewrite(statement["tutorial"]), "time_limit_ms": doc["info"]["time_limit_ms"],
-            "memory_limit_mb": doc["info"]["memory_limit_mb"], "language_resource_limits": exported_limits(doc.get("language_resource_limits")), "display_order": 1}
+            "memory_limit_mb": doc["info"]["memory_limit_mb"], "allowed_languages": list(ACTIVE_LANGUAGES), "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "language_resource_limits": exported_limits(doc.get("language_resource_limits")), "display_order": 1}
         # Expose translations through ZOJ's native fields, separate from the
         # private Editor snapshot. Single-language Korean archives stay unchanged.
         language_codes = {name: statement_language_code(name) for name in doc["statements"]}
@@ -231,7 +235,7 @@ def build_zoj_package(job, testsets):
     with destination.open("rb") as source:
         checksum = hashlib.file_digest(source, "sha256").hexdigest()
     return {"filename": job.problem_id[:8] + f"-r{job.revision}.zoj.zip", "format": "zoj", "size": size,
-        "verified": bool(job.options["verify"]), "sha256": checksum,
+        "verified": bool(job.options["verify"]), "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "sha256": checksum,
         "testset": job.options["testset"], "testsets": selected, "statement_language": job.options["statement_language"]}
 
 
@@ -249,7 +253,7 @@ def restore_editor_snapshot(archive, db, problem_id):
     snapshot = json.loads(archive.read(item["file"]))
     if snapshot.get("format") != "zoj-editor-source-v1":
         raise ValueError("지원하지 않는 Editor 작업 자료입니다.")
-    doc = Document.model_validate(snapshot["document"]).model_dump()
+    doc = Document.model_validate(migrated_document(snapshot["document"])).model_dump()
     # ZOJ reexports use new archive paths. Restore by validated content hashes,
     # not the paths from the original Editor export retained in the snapshot.
     file_by_sha = {item["sha256"]: item["path"] for item in manifest["files"]}

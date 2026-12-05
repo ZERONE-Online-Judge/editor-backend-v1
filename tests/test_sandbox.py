@@ -28,10 +28,15 @@ def test_python_stdout_and_cpu_metrics(problem):
 def test_code_cannot_modify_supervisor_evidence_or_read_config(problem):
     code='''
 from pathlib import Path
-for name in ['../.output','../.editor-job.json']:
+for name in ['/control/.solution-metrics','/control/.editor-job.json']:
     try:
         Path(name).write_text('FAKE')
         raise RuntimeError('wrote supervisor control file')
+    except PermissionError:
+        pass
+    try:
+        Path(name).read_bytes()
+        raise RuntimeError('read supervisor control file')
     except PermissionError:
         pass
 print('SAFE')
@@ -42,6 +47,17 @@ print('SAFE')
         result=sandbox.run(program,memory_mb=64)
         assert result["exit_code"]==0, result
         assert result["output"]==b"SAFE\n"
+    finally:sandbox.close()
+
+
+def test_dev_stdout_can_be_reopened_for_owned_output(problem):
+    code='from pathlib import Path\nPath("/dev/stdout").write_text("REOPENED\\n")\n'
+    sandbox=Sandbox()
+    try:
+        program=sandbox.compile(source(problem,"reopen.py",code),[])
+        result=sandbox.run(program,memory_mb=64)
+        assert result["status"]=="ok" and result["exit_code"]==0, result
+        assert result["output"]==b"REOPENED\n", result
     finally:sandbox.close()
 
 
@@ -87,11 +103,13 @@ def test_grader_and_packaged_java_entry(problem):
 def test_interactive_private_input_and_duplex_output(problem):
     sandbox=Sandbox()
     try:
-        candidate=source(problem,'interactive.py','x=int(input());print(x*2,flush=True)\n')
-        actor=source(problem,'interactor.py','import sys\nx=int(open(sys.argv[1]).read());print(x,flush=True)\nans=int(input());assert ans==2*x\n')
+        candidate=source(problem,'interactive.py',"x=int(input())\nfrom pathlib import Path\nfor name in ['/control/.editor-job.json','/control/.solution-metrics','/control/.actor-metrics','/streams/.interactor-log']:\n    try:\n        Path(name).read_bytes()\n        raise AssertionError('read private supervisor/actor data')\n    except PermissionError:\n        pass\n    try:\n        Path(name).write_bytes(b'FAKE')\n        raise AssertionError('wrote private supervisor/actor data')\n    except PermissionError:\n        pass\nprint(x*2,flush=True)\n")
+        actor=source(problem,'interactor.py',"import sys\n# The candidate receives its input only after this real private log exists.\nsys.stderr.write('PRIVATE_ACTOR_MARKER\\n');sys.stderr.flush()\nx=int(open(sys.argv[1]).read());print(x,flush=True)\nans=int(input());assert ans==2*x\n")
         a=sandbox.compile(candidate,[]); b=sandbox.compile(actor,[])
         result=sandbox.interactive(a,b,b'21\n',cpu_ms=1000,memory_mb=128)
         assert result['status']=='ok' and result['exit_code']==0 and result['interactor_exit_code']==0,result
+        assert result['interactor_log']=='PRIVATE_ACTOR_MARKER\n'
+        assert result['cpu_ms']>0
     finally:sandbox.close()
 
 
@@ -124,12 +142,12 @@ def test_runtime_image_stays_pinned_after_tag_changes(problem):
         subprocess.run(['docker','image','rm',label],check=True,capture_output=True)
 
 
-def test_zoj_preparation_uses_matching_python311_runtimes(problem):
+def test_catalog_preparation_preserves_explicit_python_versions(problem):
     sandbox = Sandbox()
     try:
         for name, language, code in [
             ('modern.py', 'python3', 'import sys,tomllib\nassert sys.version_info[:3] == (3,11,17)\nprint(42)\n'),
-            ('jit.py', 'pypy3', 'import sys,tomllib\nassert sys.version_info[:3] == (3,11,17)\nprint(42)\n'),
+            ('jit.py', 'pypy3', 'import sys\nassert sys.version_info[:3] == (3,10,14)\nassert sys.pypy_version_info[:3] == (7,3,17)\nprint(42)\n'),
             ('sum.c', 'c99', '#include <stdio.h>\nint main(void){puts("42");}\n'),
             ('Main.java', 'java8', 'public class Main{public static void main(String[] args){System.out.println(42);}}'),
         ]:

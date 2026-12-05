@@ -7,6 +7,7 @@ import pytest
 
 from app import access_mail, folder_package_exports, worker
 from app.db import Job, Problem, SessionLocal
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 
 
 @pytest.fixture
@@ -33,7 +34,8 @@ def test_paused_startup_preserves_jobs_and_skips_maintenance(control, monkeypatc
     with SessionLocal() as db:
         source = db.get(Problem, problem)
         job = Job(problem_id=problem, user_id=source.owner_id, kind="verify", document=source.document,
-                  document_hash="a" * 64, workspace_version=0, revision=0)
+                  document_hash="a" * 64, workspace_version=0, revision=0,
+                  options={"catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST})
         db.add(job)
         db.commit()
         ident = job.id
@@ -202,3 +204,14 @@ def test_failed_scheduler_removes_readiness_and_drain_markers(control, monkeypat
     with pytest.raises(RuntimeError, match="scheduler failed"):
         worker.main()
     assert not worker.READY_MARKER.exists() and not worker.DRAIN_MARKER.exists()
+
+
+def test_unverified_workspace_recovery_keeps_durable_jobs_unclaimed(control, monkeypatch):
+    stop, _, _, _ = control
+    monkeypatch.setattr(worker, "maintenance", lambda: False)
+    monkeypatch.setattr(worker, "claim_job", lambda: pytest.fail("Claimed during unresolved cleanup"))
+    def wait(_):
+        assert not worker.READY_MARKER.exists()
+        stop.set()
+    monkeypatch.setattr(stop, "wait", wait)
+    worker.main()

@@ -12,9 +12,11 @@ from .invocation_scope import selected_testsets
 from .prepared_results import application_json
 from .schema import Solution
 from .storage import read_blob
+from .judge_catalog import PROFILES
 
 
-EXTENSIONS = {"c99": ".c", "cpp17": ".cpp", "python3": ".py", "pypy3": ".py", "java8": ".java", "kotlin": ".kt"}
+EXTENSIONS = {language: (".cpp" if profile["monacoLanguage"] == "cpp" else profile["sourceExtension"])
+              for language,profile in PROFILES.items()}
 TAGS = {"OK", "RJ", "TL", "TO", "TM", "WA", "ML", "RE"}
 VERDICTS = {"AC", "WA", "PARTIAL", "TLE", "MLE", "RE", "PE", "OLE", "IDLENESS_LIMIT"}
 
@@ -27,9 +29,12 @@ def valid_source(source):
     if (not isinstance(source, dict) or not isinstance(source.get("language"), str) or source["language"] not in EXTENSIONS
             or not isinstance(source.get("tag"), str) or source["tag"] not in TAGS):
         return False
-    name, extension = source.get("name", ""), EXTENSIONS[source["language"]]
-    return isinstance(name, str) and len(name) <= 100 and name.endswith(extension) and bool(
+    name = source.get("name", "")
+    return isinstance(name, str) and len(name) <= 100 and any(name.endswith(extension) and bool(
         re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", name[:-len(extension)]))
+        for extension in ((EXTENSIONS[source["language"]], ".cc", ".cxx")
+                          if PROFILES[source["language"]]["monacoLanguage"] == "cpp"
+                          else (EXTENSIONS[source["language"]],)))
 
 
 def validate_request(kind, options):
@@ -125,6 +130,8 @@ def response(wc, source, application):
 
 def apply_solution(db, job, user, version):
     wc, job = locked_context(db, job, user)
+    from .catalog_migration import require_job_catalog
+    require_job_catalog(job)
     source = saved_source(job)
     previous = db.get(JobApplication, (job.id, user.id))
     if previous:

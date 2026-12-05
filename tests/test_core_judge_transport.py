@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 from contextlib import contextmanager
 from json import loads
 import ssl
@@ -79,14 +80,14 @@ def test_missing_core_ca_returns_a_sanitized_transport_error(monkeypatch, tmp_pa
 def test_common_capabilities_keep_editor_admission_contract(monkeypatch):
     monkeypatch.setattr(core_judge, "enabled", lambda: True)
     monkeypatch.setattr(core_judge, "request", lambda *_a, **_kw: {
-        "protocol": "editor-execute-v1", "online_nodes": 2, "runtime_revision": "core-test",
+        "catalog_id":CATALOG_ID, "catalog_digest":CATALOG_DIGEST, "protocol": "editor-execute-v1", "online_nodes": 2, "runtime_revision": "core-test",
         "reference_output_online_nodes": 1, "subtask_online_nodes": 1,
     })
     def unexpected(*_a, **_kw):
         raise AssertionError("Contest API used in Core Judge mode")
     monkeypatch.setattr(judge_bridge, "remote", unexpected)
     value = judge_bridge.capabilities(None)
-    assert value["execution"] == {"protocol": "editor-execute-v1", "online_nodes": 2,
+    assert value["execution"] == {"catalog_id":CATALOG_ID, "catalog_digest":CATALOG_DIGEST, "protocol": "editor-execute-v1", "online_nodes": 2,
                                   "runtime_revision": "core-test", "reference_output_online_nodes": 1, "subtask_online_nodes": 1}
     assert value["reference_output_protocol"] == "editor-reference-output-v1"
 

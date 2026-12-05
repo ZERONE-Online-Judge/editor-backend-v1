@@ -1,3 +1,4 @@
+from .judge_catalog import bundle_profile
 """Editor keeps orchestration and storage; all untrusted execution is queued."""
 import hashlib
 import json
@@ -23,15 +24,18 @@ class AgentTransport:
     def execute(self, config, files, runtime):
         sandbox = self.sandbox
         value = {"format": FORMAT, "operation_id": uuid4().hex, "job_kind": self.context["job_kind"],
-                 "runtime": runtime, "config": config, "files": files}
+                 "runtime": runtime, "config": config, "files": files,
+                 **bundle_profile("editor-renderer-v2" if runtime == "renderer" else "editor-runtime-v2")}
         content = pack(value)
         path = sandbox.root / (value["operation_id"] + ".task.zip")
+        intent = sandbox.root / (value["operation_id"] + ".task.intent")
         path.write_bytes(content)
         digest = hashlib.sha256(content).hexdigest()
         task_id, done, attempted = None, False, False
         common = core_judge.enabled()
         try:
             sandbox.check_cancelled()
+            intent.touch(mode=0o600)
             attempted = True
             if common:
                 task = request_with_retry(core_judge.task_submit, path, digest, value["operation_id"], runtime,
@@ -63,7 +67,7 @@ class AgentTransport:
             self.on_result(record)
             return result
         finally:
-            path.unlink(missing_ok=True)
+            stopped = not attempted
             if attempted and not done:
                 try:
                     if common:
@@ -71,5 +75,9 @@ class AgentTransport:
                     else:
                         endpoint = "/api/editor/judge/tasks/" + task_id if task_id else "/api/editor/judge/task-operations/" + value["operation_id"]
                         remote("DELETE", endpoint, self.user, timeout=15)
+                    stopped = True
                 except Exception:
                     pass
+            if done or stopped:
+                path.unlink(missing_ok=True)
+                intent.unlink(missing_ok=True)

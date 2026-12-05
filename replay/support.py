@@ -10,10 +10,11 @@ ROOT = Path(__file__).resolve().parents[2]
 _settings = None
 
 
-def configure(image):
+def configure(image,helper_image=None):
     global _settings
     _settings = SimpleNamespace(execution_transport='local', execution_concurrency=1,
                                 runner_image=image, render_image=image,
+                                taskfs_helper_image=helper_image or "zoj-editor-taskfs:v1",
                                 work_dir=Path(tempfile.mkdtemp(prefix='zoj-editor-replay-')))
 
 

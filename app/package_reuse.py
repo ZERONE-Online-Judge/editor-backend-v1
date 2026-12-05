@@ -1,3 +1,4 @@
+from .judge_catalog import CATALOG_ID, CATALOG_DIGEST
 """Reuse immutable package artifacts without requesting new verification."""
 import re
 from types import SimpleNamespace
@@ -54,7 +55,8 @@ def package_identity(problem_id, revision, source_hash, document, options):
 
 
 def compatible_package(job, item, options):
-    if (job.kind != "package" or job.revision != item["revision"]
+    if ((job.options.get("catalog_id"), job.options.get("catalog_digest")) != (CATALOG_ID, CATALOG_DIGEST)
+            or job.kind != "package" or job.revision != item["revision"]
             or (job.options.get("source_document_hash") or job.document_hash) != item["source_document_hash"]
             or job.options.get("export_format", "editor") != options["export_format"]
             or effective_sets(job) != item["testsets"]
@@ -65,6 +67,8 @@ def compatible_package(job, item, options):
         return False
     if job.status == "completed":
         artifact = job.result.get("package", {})
+        if (artifact.get("catalog_id"), artifact.get("catalog_digest")) != (CATALOG_ID, CATALOG_DIGEST):
+            return False
         if not artifact_present(job) or artifact.get("format") != options["export_format"]:
             return False
         # Historical packages may lack the top-level verification summary.

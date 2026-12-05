@@ -102,9 +102,13 @@ python3.13 -m venv .venv
 cp .env.example .env
 docker build -t zoj-editor-runtime:v1 runner
 docker build -t zoj-editor-renderer:v1 -f runner/Renderer.Dockerfile runner
+docker build -t zoj-editor-taskfs:v1 -f taskfs/Dockerfile .
 (cd ../editor_frontend_v1 && npm ci)
 bash deploy/dev.sh
 ```
+
+각 컴파일·테스트·체커 실행의 디스크 작업공간은 4GiB, 파일시스템 inode는 최대 65,536개입니다. RAM 임시 영역인 `/tmp` 128MiB와 `/dev/shm` 64MiB는 별도로 유지하며 각각 inode 65,536개로 제한합니다. 대화형 실행의 두 프로세스는 해당 테스트의 디스크 작업공간을 공유합니다.
+
 
 http://127.0.0.1:5190 에서 확인합니다. 개발 스크립트는 별도
 `data/preview` DB를 사용하고 명시적으로 로컬 메일 모드로 실행합니다.

@@ -1,4 +1,5 @@
 from .file_limits import MAX_FILE_BYTES
+from .judge_catalog import CATALOG_DIGEST
 from pathlib import Path
 from functools import lru_cache
 from ipaddress import ip_address, ip_network
@@ -24,8 +25,9 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     mail_from: str = "ZOJ Editor <noreply@editor.zoj.kr>"
-    runner_image: str = "zoj-editor-runtime:v1"
-    render_image: str = "zoj-editor-renderer:v1"
+    runner_image: str = "zoj-editor-runtime:catalog-" + CATALOG_DIGEST[:24]
+    render_image: str = "zoj-editor-renderer:catalog-" + CATALOG_DIGEST[:24]
+    taskfs_helper_image: str = "zoj-editor-taskfs:v1"
     execution_transport: Literal["local", "agent"] | None = None
     worker_concurrency: int = Field(default=2, ge=1, le=32)
     test_parallelism: int = Field(default=4, ge=1, le=16)

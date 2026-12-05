@@ -40,6 +40,8 @@ def pending_preparations(db, problem_id, user_id, current_hash):
 
 
 def apply_prepared_results(db, job, user, version):
+    from .catalog_migration import require_job_catalog
+    require_job_catalog(job)
     problem, _ = authorize(db, job.problem_id, user, permission="edit_tests")
     wc = workspace(db, problem, user)
     db.refresh(wc, with_for_update=True)

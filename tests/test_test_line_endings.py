@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 import copy
 import uuid
 from types import SimpleNamespace
@@ -181,7 +182,7 @@ def test_resolving_legacy_workspaces_normalizes_only_the_saved_copy(owner, probl
 def test_native_and_zoj_packages_normalize_defaults_and_preserve_explicit_raw_unit_flags(owner, problem, export_format):
     doc, raw, _ = seed(problem)
     job = SimpleNamespace(id=uuid.uuid4().hex, document=doc, revision=0, problem_id=problem,
-                          document_hash=document_hash(doc), options={"export_format": export_format, "verify": False,
+                          document_hash=document_hash(doc), options={"catalog_id":CATALOG_ID,"catalog_digest":CATALOG_DIGEST,"export_format": export_format, "verify": False,
                           "testset": "tests", "statement_language": "korean"})
     sets = {"tests": list(doc["testsets"]["tests"]["tests"].values())}
     artifact = build_package(job, sets)

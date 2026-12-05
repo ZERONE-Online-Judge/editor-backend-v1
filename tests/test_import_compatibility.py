@@ -37,35 +37,25 @@ def apply(owner, result, changes):
         'document_hash': result['document_hash'], 'changes': changes})
 
 
-def test_import_offers_changes_only_for_judged_solutions_and_active_checker(owner):
+def test_import_preserves_supported_standards_without_downgrading(owner):
     result = imported(owner)
-    plan = result['import_report']['zoj_compatibility']
-    assert {(row['kind'], row['name'], row['from_language'], row['to_language']) for row in plan['changes']} == {
-        ('solution', 'wrong.cpp', 'cpp20', 'cpp17'), ('checker', 'check.cpp', 'cpp20', 'cpp17')}
-    assert not plan['issues']
+    assert result['import_report']['zoj_compatibility'] == {'changes': [], 'issues': []}
     doc = owner.get(f"/api/problems/{result['id']}/revisions/0").json()
     assert doc['solutions']['wrong.cpp']['language'] == 'cpp20'
     assert doc['files']['check.cpp']['language'] == 'cpp20'
     assert doc['files']['gen.cpp']['language'] == doc['files']['validate.cpp']['language'] == 'cpp20'
 
 
-def test_confirmed_subset_creates_revision_and_preserves_sources_and_original(owner):
+def test_already_supported_import_rejects_unoffered_downgrade_and_preserves_source(owner):
     result = imported(owner)
     url = f"/api/problems/{result['id']}"
     before = owner.get(url).json()
     response = apply(owner, result, [{'kind': 'solution', 'name': 'wrong.cpp', 'language': 'cpp17'}])
-    assert response.status_code == 200, response.text
-    assert response.json() == {'revision': 1, 'applied': 1}
+    assert response.status_code == 400
     after = owner.get(url).json()
-    assert after['problem']['revision'] == after['base_revision'] == 1
-    expected = copy.deepcopy(before['document'])
-    expected['solutions']['wrong.cpp']['language'] = 'cpp17'
-    assert after['document'] == expected
+    assert after['document'] == before['document']
     assert owner.get(url + '/revisions/0').json() == before['document']
-    assert owner.get(url + '/revisions/1').json() == expected
-    assert references(expected) == references(before['document'])
-    assert after['document']['files']['check.cpp']['language'] == 'cpp20'
-    assert apply(owner, result, [{'kind': 'checker', 'name': 'check.cpp', 'language': 'cpp17'}]).status_code == 409
+    assert after['problem']['revision'] == 0
 
 
 @pytest.mark.parametrize('changes', [
@@ -112,5 +102,6 @@ def test_native_editor_import_has_the_same_plan_and_unconvertible_checker_is_exp
     response = owner.post('/api/imports?name=Native&slug=native', content=output.getvalue())
     assert response.status_code == 201, response.text
     plan = response.json()['import_report']['zoj_compatibility']
-    checker = next(row for row in plan['changes'] if row['kind'] == 'checker')
-    assert checker['from_language'] == 'java17' and checker['to_language'] is None
+    assert plan == {'changes': [], 'issues': []}
+    restored=owner.get('/api/problems/'+response.json()['id']).json()['document']
+    assert restored['files']['check.cpp']['language']=='java17'

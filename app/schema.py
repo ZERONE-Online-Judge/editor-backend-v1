@@ -1,6 +1,8 @@
 from .file_limits import MAX_FILE_BYTES
+from .judge_catalog import ACTIVE_LANGUAGES, LEGACY_LANGUAGES, CATALOG_ID, CATALOG_DIGEST, canonical_language, migrate_languages, migrate_limit_keys
 import re
 from typing import Annotated, Literal
+ProgrammingLanguage = Literal[tuple(ACTIVE_LANGUAGES)]
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, model_serializer
 from .execution_limits import MAX_TESTS_PER_SET
 
@@ -78,15 +80,25 @@ class Statement(Strict):
 
 
 class ResourcePolicy(Strict):
-    languages: list[Literal["cpp17", "cpp20", "c17", "c99", "python3", "pypy3", "kotlin", "java17", "java8"]] = Field(min_length=1, max_length=9)
+    @field_validator("languages", mode="before")
+    @classmethod
+    def migrate_languages(cls, value):
+        return migrate_languages(value) if isinstance(value, list) else value
+
+    languages: list[ProgrammingLanguage] = Field(min_length=1, max_length=len(ACTIVE_LANGUAGES))
     targets: list[Literal["SOLUTION"]] = Field(default_factory=lambda:["SOLUTION"], min_length=1, max_length=1)
     stages: list[Literal["COMPILE"]] = Field(default_factory=lambda:["COMPILE"], min_length=1, max_length=1)
 
 
 class SourceFile(Strict):
+    @field_validator("language", mode="before")
+    @classmethod
+    def migrate_language(cls, value):
+        return canonical_language(value)
+
     name: str
     kind: Literal["source", "resource", "aux", "statement"] = "source"
-    language: Literal["cpp17", "cpp20", "c17", "c99", "python3", "pypy3", "kotlin", "java17", "java8", "text"] = "cpp17"
+    language: Literal[(*ACTIVE_LANGUAGES, "text")] = "cpp17"
     compile_with_solution: bool = False
     resource_policy: ResourcePolicy | None = None
     attach_to_build: bool | None = None
@@ -245,7 +257,20 @@ class TranslationReview(Strict):
 
 
 class Document(Strict):
-    language_resource_limits: dict[Literal["cpp17", "python3", "c99", "java8", "pypy3", "kotlin"], LanguageResourceLimit] = Field(default_factory=dict, max_length=6)
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_catalog(cls, value):
+        from .catalog_migration import migrated_document
+        return migrated_document(value) if isinstance(value, dict) else value
+
+    catalog_id: Literal[CATALOG_ID] = CATALOG_ID
+    catalog_digest: Literal[CATALOG_DIGEST] = CATALOG_DIGEST
+    language_resource_limits: dict[ProgrammingLanguage, LanguageResourceLimit] = Field(default_factory=dict, max_length=len(ACTIVE_LANGUAGES))
+
+    @field_validator("language_resource_limits", mode="before")
+    @classmethod
+    def migrate_limits(cls, value):
+        return migrate_limit_keys(value) if isinstance(value, dict) else value
     info: Info
     common_statement: str = Field(default="", max_length=262144)
     common_tutorial: str = Field(default="", max_length=262144)

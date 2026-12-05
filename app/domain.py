@@ -30,6 +30,8 @@ def authorize(db, problem_id, user, write=False, owner=False, allow_deleted=Fals
     if permission:
         from .permissions import require
         require(access, permission)
+    from .catalog_migration import migrate_project
+    migrate_project(db, problem)
     return problem, access
 
 

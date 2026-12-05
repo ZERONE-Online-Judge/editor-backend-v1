@@ -1,3 +1,4 @@
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 import copy
 import pytest
 from app.db import Access, Job, JobApplication, SessionLocal
@@ -228,7 +229,7 @@ def test_input_checks_cannot_apply_discard_or_raise_pending_warnings(owner, prob
     job, result, version = fixture_job(owner, problem)
     with SessionLocal() as db:
         row = db.get(Job, job['id'])
-        row.options = options
+        row.options = {**options,"catalog_id":CATALOG_ID,"catalog_digest":CATALOG_DIGEST}
         row.status, row.result = 'completed', result
         db.commit()
     before = owner.get(f'/api/problems/{problem}').json()
@@ -253,7 +254,7 @@ def test_generation_still_supports_applying_and_pending_results(owner, problem, 
     job, result, version = fixture_job(owner, problem)
     with SessionLocal() as db:
         row = db.get(Job, job['id'])
-        row.options = options
+        row.options = {**options,"catalog_id":CATALOG_ID,"catalog_digest":CATALOG_DIGEST}
         row.status, row.result = 'completed', result
         db.commit()
     assert owner.get(f'/api/problems/{problem}/preparation-status').json()['pending_preparations'][0]['id'] == job['id']

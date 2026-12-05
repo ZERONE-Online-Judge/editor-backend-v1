@@ -12,13 +12,14 @@ def language_plan(doc):
             raise
         details = error.detail
     labels = {row["language"]: row["label"] for row in details["supported_languages"]}
-    replacements = {"cpp20": "cpp17", "c17": "c99", "java17": "java8", "pypy3": "python3"}
+    from .judge_catalog import MIGRATION_MAP, ACTIVE_LANGUAGES
+    replacements = MIGRATION_MAP
     changes = []
     for kind, rows in [("solution", details["unsupported_solutions"]),
                        ("checker", [details["unsupported_checker"]] if details.get("unsupported_checker") else [])]:
         for row in rows:
             target = replacements.get(row["language"])
-            if kind == "checker" and target not in {"cpp17", "c99", "python3"}:
+            if kind == "checker" and target not in ACTIVE_LANGUAGES:
                 target = None
             changes.append({"kind": kind, "name": row["name"], "from_language": row["language"],
                             "from_label": row["label"], "to_language": target,

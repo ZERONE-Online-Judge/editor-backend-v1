@@ -1,3 +1,4 @@
+from app.judge_catalog import bundle_profile
 import base64
 import hashlib
 import io
@@ -69,7 +70,7 @@ def test_execution_protocol_round_trips_more_than_old_64_mib_total():
     files = {'.input': {'base64': '', 'executable': False}}
     for index in range(3):
         files[f'data-{index}'] = {'base64': base64.b64encode(bytes([index])*24*MIB).decode(), 'executable': False}
-    value = {'format': protocol.FORMAT, 'operation_id': 'a'*32, 'job_kind': 'prepare', 'runtime': 'runtime',
+    value = {**bundle_profile(), 'format': protocol.FORMAT, 'operation_id': 'a'*32, 'job_kind': 'prepare', 'runtime': 'runtime',
              'config': {'command':['true'], 'cpu_ms':1000,'memory_mb':256,'output_bytes':MAX_FILE_BYTES,
                         'wall_seconds':8,'output_file':'stdout','compile_language':None,'export_files':[]}, 'files': files}
     result = protocol.unpack(protocol.pack(value))

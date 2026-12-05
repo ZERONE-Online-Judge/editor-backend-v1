@@ -1,3 +1,4 @@
+from .judge_catalog import CATALOG_ID, CATALOG_DIGEST
 """Content-addressed successful preparation, never contestant verdicts or timing."""
 import hashlib
 import json
@@ -40,7 +41,7 @@ class PreparationCache:
         self.problem_id = pipeline.job.problem_id
         self.reuse = pipeline.job.kind == "verify" and not pipeline.job.options.get("force_prepare", False)
         runtime = pipeline.result.get("preparation_runtime", pipeline.result["runtime"])
-        self.context = {"runtime": runtime, "policy": policy_digest(),
+        self.context = {"catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "runtime": runtime, "policy": policy_digest(),
                         "runtime_revision": get_settings().runtime_revision,
                         "testlib": content_hash((VENDOR / "testlib.h").read_bytes())}
         self.programs = {}

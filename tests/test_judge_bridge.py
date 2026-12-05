@@ -1,3 +1,5 @@
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
+from app.judge_catalog import ACTIVE_LANGUAGES
 import hashlib
 import json
 import threading
@@ -21,7 +23,7 @@ def fixture_data(problem, tmp_path, tag="MA"):
         doc['solutions']['main.cpp']['tag'] = tag
         tests = list(doc['testsets']['tests']['tests'].values())
         job = SimpleNamespace(id="a" * 32, problem_id=problem, document_hash="b" * 64,
-                              kind="verify", options={"solutions": ['main.cpp'], "testset": "tests", "test_indices": []}, user_id=row.owner_id)
+                              kind="verify", options={"catalog_id":CATALOG_ID,"catalog_digest":CATALOG_DIGEST,"solutions": ['main.cpp'], "testset": "tests", "test_indices": []}, user_id=row.owner_id)
     return SimpleNamespace(doc=doc, job=job, result={"testsets": {"tests": tests}},
         sandbox=SimpleNamespace(root=tmp_path, check_cancelled=lambda: None),
         event=lambda *args, **kwargs: None,
@@ -199,12 +201,12 @@ def test_job_backend_and_real_judge_revision_invalidate_cached_results(owner, pr
 
 def test_unsupported_features_cannot_fall_back_to_isolated_judging(problem, tmp_path):
     p = fixture_data(problem, tmp_path)
-    p.doc['solutions']['main.cpp']['language'] = 'cpp20'
+    p.doc['solutions']['main.cpp']['language'] = 'ruby'
     with pytest.raises(HTTPException) as error:
         bridge.compatible(p.doc, p.job.options, 'verify')
     assert error.value.detail['code'] == 'judge_incompatible'
     assert '자동으로 바꾸지 않습니다' in error.value.detail['guidance']
-    assert error.value.detail['unsupported_solutions']==[{'name':'main.cpp','language':'cpp20','label':'C++20'}]
+    assert error.value.detail['unsupported_solutions']==[{'name':'main.cpp','language':'ruby','label':'ruby'}]
 
 
 def test_group_expected_tags_are_supported_without_partial_score_semantic_changes(problem,tmp_path,monkeypatch):
@@ -224,19 +226,19 @@ def test_group_expected_tags_are_supported_without_partial_score_semantic_change
 def test_language_diagnostics_group_files_and_respect_selected_scope(problem,tmp_path):
     p=fixture_data(problem,tmp_path)
     for i in range(7):
-        p.doc['solutions'][f'wrong-{i}.cpp']={**p.doc['solutions']['main.cpp'],'name':f'wrong-{i}.cpp','language':'cpp20','tag':'WA'}
+        p.doc['solutions'][f'wrong-{i}.cpp']={**p.doc['solutions']['main.cpp'],'name':f'wrong-{i}.cpp','language':'ruby','tag':'WA'}
     with pytest.raises(HTTPException) as error:bridge.compatible(p.doc,{**p.job.options,'solutions':[]},'verify')
     detail=error.value.detail
     assert len(detail['unsupported_solutions'])==7
-    assert all(row['label']=='C++20' for row in detail['unsupported_solutions'])
+    assert all(row['label']=='ruby' for row in detail['unsupported_solutions'])
     assert '7개' in detail['message'] and 'wrong-0' not in detail['message']
-    assert len(detail['supported_languages'])==6 and detail['suggested_backend']=='zoj'
+    assert len(detail['supported_languages'])==len(ACTIVE_LANGUAGES) and detail['suggested_backend']=='zoj'
     assert not detail['issues']
     bridge.compatible(p.doc,{**p.job.options,'solutions':['main.cpp']},'verify')
-    assert all(s['language']=='cpp20' for name,s in p.doc['solutions'].items() if name.startswith('wrong-'))
+    assert all(s['language']=='ruby' for name,s in p.doc['solutions'].items() if name.startswith('wrong-'))
 
 
-@pytest.mark.parametrize('language', ['cpp20', 'c17', 'java8', 'pypy3', 'kotlin'])
+@pytest.mark.parametrize('language', ['ruby', 'haskell'])
 def test_checker_language_error_identifies_the_file_and_its_settings(problem, tmp_path, language):
     p = fixture_data(problem, tmp_path)
     p.doc['checker'] = 'custom-check.cpp'
@@ -246,7 +248,7 @@ def test_checker_language_error_identifies_the_file_and_its_settings(problem, tm
     detail = error.value.detail
     checker = detail['unsupported_checker']
     assert checker['name'] == 'custom-check.cpp' and checker['language'] == language
-    assert checker['supported_languages'] == ['C++17', 'C99', 'Python 3.11']
+    assert len(checker['supported_languages']) == len(ACTIVE_LANGUAGES)
     assert not detail['unsupported_solutions']
     assert 'custom-check.cpp' in detail['message'] and checker['label'] in detail['message']
     assert 'Checker 파일 언어 설정' in detail['guidance']
@@ -254,7 +256,7 @@ def test_checker_language_error_identifies_the_file_and_its_settings(problem, tm
     assert p.doc['files']['custom-check.cpp']['language'] == language
 
 
-@pytest.mark.parametrize('language', ['cpp17', 'c99', 'python3'])
+@pytest.mark.parametrize('language', ACTIVE_LANGUAGES)
 def test_supported_checker_languages_do_not_block_cpp17_solutions(problem, tmp_path, language):
     p = fixture_data(problem, tmp_path)
     p.doc['checker'] = 'custom-check'
@@ -265,8 +267,8 @@ def test_supported_checker_languages_do_not_block_cpp17_solutions(problem, tmp_p
 def test_mixed_solution_and_checker_errors_keep_both_actions(problem, tmp_path):
     p = fixture_data(problem, tmp_path)
     p.doc['checker'] = 'check.cpp'
-    p.doc['files']['check.cpp'] = {'name': 'check.cpp', 'language': 'cpp20'}
-    p.doc['solutions']['main.cpp']['language'] = 'cpp20'
+    p.doc['files']['check.cpp'] = {'name': 'check.cpp', 'language': 'ruby'}
+    p.doc['solutions']['main.cpp']['language'] = 'ruby'
     with pytest.raises(HTTPException) as error:
         bridge.compatible(p.doc, p.job.options, 'verify')
     detail = error.value.detail

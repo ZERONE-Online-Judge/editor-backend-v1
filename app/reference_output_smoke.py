@@ -14,7 +14,7 @@ from .storage import blob_path, put_blob, read_blob
 SOURCES = [
     ('main.cpp', 'cpp17', '#include <cstdio>\nint main(){int a,b;scanf("%d%d",&a,&b);printf("%d\\n",a+b);}\n'),
     ('main.c', 'c99', '#include <stdio.h>\nint main(){int a,b;scanf("%d%d",&a,&b);printf("%d\\n",a+b);}\n'),
-    ('main.py', 'python3', 'import time\na,b=map(int,input().split())\nt=time.process_time()\nwhile time.process_time()-t < .35: pass\nprint(a+b)\n'),
+    ('main.py', 'python311', 'import time\na,b=map(int,input().split())\nt=time.process_time()\nwhile time.process_time()-t < .35: pass\nprint(a+b)\n'),
     ('main-pypy.py', 'pypy3', 'a,b=map(int,input().split())\nprint(a+b)\n'),
     ('Main.java', 'java8', 'import java.util.Scanner;public class Main{public static void main(String[]args){Scanner s=new Scanner(System.in);System.out.println(s.nextInt()+s.nextInt());}}\n'),
     ('Main.kt', 'kotlin', 'fun main(){val(a,b)=readln().trim().split(" ").map{it.toInt()};println(a+b)}\n'),
@@ -64,7 +64,7 @@ def run():
             case = solution['cases'][0]
             if not result['verified'] or case['verdict']!='AC' or case['actual_sha']!=answer['answer_sha']:
                 raise RuntimeError('Generation and verification differed: '+language)
-            if language=='python3' and min(answer['main_cpu_ms'],case['cpu_ms'])<=250:
+            if language=='python311' and min(answer['main_cpu_ms'],case['cpu_ms'])<=250:
                 raise RuntimeError('The Python check did not exercise language-adjusted time limits.')
             with SessionLocal() as db:
                 user=db.get(User,identity)
