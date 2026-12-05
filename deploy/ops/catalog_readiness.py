@@ -10,7 +10,7 @@ import subprocess
 PROJECT = 'zoj-editor'
 SERVICES = {'api', 'api-blue', 'api-green', 'worker', 'worker-blue', 'worker-green'}
 CONTAINER_QUERY = r'''
-import json, os, sqlite3
+import hashlib, json, os, sqlite3, stat
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -64,7 +64,21 @@ elif dsn.startswith(('postgresql://', 'postgresql+psycopg://')):
     database = {'backend': 'postgresql', 'read_only': True}
 else:
     raise ValueError('Unsupported configured database')
+sources = {}
+for name in ('taskfs.py', 'taskfs.provenance.json', 'taskfs_docker.py', 'workspace_registry.py'):
+    path = Path('/app/app') / name
+    if not path.exists():
+        sources[name] = None
+        continue
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 1024*1024:
+        raise ValueError('Unexpected trusted application source')
+    sources[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+runtime = {'execution_transport': os.environ.get('EDITOR_EXECUTION_TRANSPORT'),
+           'taskfs_helper_ref': os.environ.get('EDITOR_TASKFS_HELPER_IMAGE'),
+           'source_sha256': sources}
 print(json.dumps({'selected_url_origins_and_paths': urls,
+                  'taskfs_runtime_identity': runtime,
                   'database_transaction': database, 'status_counts': counts}, sort_keys=True))
 '''
 
@@ -105,6 +119,17 @@ def collect():
         report['containers'].append(item)
         if item['running'] and item['service'].startswith('api'):
             value = json.loads(docker('exec', '-i', item['id'], 'python', '-c', CONTAINER_QUERY))
+            helper = value['taskfs_runtime_identity']['taskfs_helper_ref']
+            if helper:
+                if '://' in helper or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9@:/_.-]{0,199}', helper):
+                    raise DiagnosticError('Invalid configured taskFS helper identity')
+                template = ('{"id":{{json .Id}},"source_labels":{'
+                            '"taskfs":{{json (index .Config.Labels "zoj.taskfs.source.taskfs")}},'
+                            '"workspace_registry":{{json (index .Config.Labels "zoj.taskfs.source.workspace_registry")}}}}')
+                image = json.loads(docker('image', 'inspect', '--format', template, helper))
+                if not re.fullmatch(r'sha256:[a-f0-9]{64}', image['id']):
+                    raise DiagnosticError('Invalid taskFS helper image ID')
+                value['taskfs_runtime_identity']['helper_image'] = image
             report['api_readiness'].append({'container_id': item['id'], **value})
     if not report['api_readiness']:
         raise DiagnosticError('No running project API found')
