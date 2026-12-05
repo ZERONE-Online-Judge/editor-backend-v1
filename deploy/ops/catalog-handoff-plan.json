@@ -1,0 +1,41 @@
+{
+  "schema": "zoj-editor-catalog-handoff/v1",
+  "approved_phase": "inspect",
+  "mutations_approved": false,
+  "root_go_reference": "Inspection only: frozen handoff-inspection-reference.json; release requires a later separate Root GO",
+  "root_proof_sha256": "d97f9bb8c54f53a8e3b903c19373806480f92942939ac3021ec6a297c0eb8f46",
+  "target_main_sha": "6e0651760d02d2bef44d9098fb5625aee0a82509",
+  "operation_nonce": "332233f66f40e63621d40eb28d4526fd",
+  "expected_hold_sha256": "7c33b52496089326162b4b55783ceb2260af734ac1b4934a55d64d98856491ff",
+  "expected_quiesced_journal_sha256": "755f68255007f977007428437a64809a7a9f025387fa04bfa6cbf3a6c8bdd765",
+  "expected_history_manifest_sha256": "81e088f9cfc93121dff428bc7342b3650af264e9b811d04d50a5bab6de87c7dc",
+  "deployment_root": "/srv/zoj-editor",
+  "post_stop_poll_seconds": 5,
+  "root_proof_scope": "Inspection reference only; all12 qualified nodes/current Core canary/release not asserted. Keep hold until later explicit Root GO.",
+  "only_mutation": "Unlink the exact owned recovery-required file and fsync its directory under existing deploy.lock; no writer start, DB mutation, restore or backup deletion.",
+  "no_automatic_recovery": "Absent or mismatched hold, changed backup/config/DB/writers or nonzero PG work fails closed. No marker replacement or automatic writer resume.",
+  "release_approved": false,
+  "target_backend_main_sha": "6e0651760d02d2bef44d9098fb5625aee0a82509",
+  "expected_backup_sha256": "ed12bdf453dcbd2e68816577c802148efa94808645be5585e34f9da4eed7cd43",
+  "expected_backup_bytes": 29319500,
+  "expected_history_tables": {
+    "folder_package_exports": {
+      "rows": 4,
+      "sha256": "7fa17d0b427027cc9fab1bafb4cd0d6b1231f5af4012765055881549b3422075"
+    },
+    "jobs": {
+      "rows": 433,
+      "sha256": "ce423eb88d7eb6471541ba03f4d43eb93795438a0bc257910dab8d6e99431189"
+    },
+    "revisions": {
+      "rows": 231,
+      "sha256": "6e22a81ce2a517b0270298e0b1bc95629d227bae35559db4198f8f7ca378c6fe"
+    }
+  },
+  "expected_original_config_sha256": {
+    "editor.env": "7971614944831129ac0a089406fb190ddca067a18303029f678ef91c28780186",
+    "release.env": "3f71fc9ae80a3e85bda571321dae7e20ea1f7646c58a2395ab9bfa5278c6ab83"
+  },
+  "expected_database_identity_sha256": "b3de5f6b27c0a39b8fd02cbe119b9b5e7e51e2a7e912fa26b8e1c1ad122813d5",
+  "expected_old_stopped_topology_sha256": "eb29a8097d49c26b20185f2c0173c44b6b424bdeac80940b8692c7fdbe0328b4"
+}
