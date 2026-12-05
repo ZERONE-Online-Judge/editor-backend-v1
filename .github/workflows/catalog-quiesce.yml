@@ -1,0 +1,62 @@
+name: Encrypted catalog quiescence (ops only)
+on:
+  push:
+    branches: [ops/catalog-quiesce-20261205]
+permissions:
+  contents: read
+jobs:
+  quiesce:
+    if: github.ref == 'refs/heads/ops/catalog-quiesce-20261205'
+    runs-on: [self-hosted, zoj-editor, editor-backend]
+    environment: production
+    timeout-minutes: 45
+    concurrency:
+      group: editor-backend-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Execute only the explicitly reviewed ops phase
+        shell: bash
+        run: |
+          umask 077
+          ops_dir="$RUNNER_TEMP/zoj-editor-quiesce-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -m 700 -- "$ops_dir"
+          phase=$(python3 -c 'import json; print(json.load(open("deploy/ops/catalog-quiesce-plan.json"))["approved_phase"])')
+          case "$phase" in inspect|quiesce) ;; *) exit 1 ;; esac
+          completed=0
+          if python3 deploy/ops/catalog_quiesce.py --phase "$phase" \
+              --plan deploy/ops/catalog-quiesce-plan.json \
+              --output "$ops_dir/report.json" \
+              > /dev/null 2> "$ops_dir/collector.stderr"; then
+            completed=1
+          fi
+          if ! test -s "$ops_dir/report.json"; then
+            printf '%s\n' '{"passed":false,"error_type":"interrupted_or_missing_report","automatic_writer_resume":false,"inspect_server_private_journal":true}' > "$ops_dir/report.json"
+          fi
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER \
+            -in "$ops_dir/report.json" -out "$ops_dir/quiesce.cms" \
+            deploy/ops/catalog-readiness-recipient.pem \
+            > /dev/null 2> "$ops_dir/encrypt.stderr"
+          test -s "$ops_dir/quiesce.cms"
+          printf 'Encrypted ops report prepared; no writer is automatically resumed.\n'
+          test "$completed" -eq 1
+      - name: Preserve only the encrypted report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-catalog-quiesce-encrypted
+          path: ${{ runner.temp }}/zoj-editor-quiesce-${{ github.run_id }}-${{ github.run_attempt }}/quiesce.cms
+          if-no-files-found: error
+          retention-days: 3
+      - name: Remove runner temporary plaintext only
+        if: always()
+        shell: bash
+        run: |
+          ops_dir="$RUNNER_TEMP/zoj-editor-quiesce-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          for name in report.json collector.stderr encrypt.stderr quiesce.cms; do
+            rm -f -- "$ops_dir/$name"
+          done
+          if test -d "$ops_dir"; then rmdir -- "$ops_dir"; fi
+          printf 'Runner temporary files removed; server backup/hold retained.\n'

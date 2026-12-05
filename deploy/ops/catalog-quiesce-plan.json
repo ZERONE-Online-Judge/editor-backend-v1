@@ -1,0 +1,33 @@
+{
+  "schema": "zoj-editor-catalog-quiesce/v1",
+  "approved_phase": "inspect",
+  "mutations_approved": false,
+  "root_go_reference": null,
+  "operation_nonce": null,
+  "verified_ingress_nonce": null,
+  "verified_ingress_proof_sha256": null,
+  "deployment_root": "/srv/zoj-editor",
+  "expected_topology_sha256": "cabe2288053e4cc25152ac5f91257176b3203987fc3272b76bb3bc1a85fc2a18",
+  "preimage_evidence_sha256": "64eb0ca0d1abc5f6e13ea7344ff3ebc7b4823b2f74406f116dc30cee7cf58520",
+  "post_stop_poll_seconds": 5,
+  "allowed_old_api_services": [
+    "api",
+    "api-blue",
+    "api-green"
+  ],
+  "allowed_old_worker_count": 1,
+  "never_stop_services": [
+    "db",
+    "frontend",
+    "frontend-blue",
+    "frontend-green",
+    "internal-gateway",
+    "runtime",
+    "renderer"
+  ],
+  "normal_coordinator_handoff": "Owned recovery-required stays after success/failure. Root must reconcile and remove only the exact owned marker under deployment lock before separately approved normal main deploy. No automatic writer resume.",
+  "backups": "Persistent0700/0600; pg_dump custom and original-column history rowhashes use same exported READ ONLY snapshot. Archive ACL/owner retained. No blob file scan.",
+  "application_or_database_mutations": [
+    "None: no migrations, record normalization, rejudge, restoration, settings change or writer restart"
+  ]
+}
