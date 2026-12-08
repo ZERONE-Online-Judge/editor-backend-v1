@@ -109,12 +109,13 @@ jobs:
       - name: Deploy the tested main commit
         id: deploy_main
         env:
+          EDITOR_DEPLOY_FAILURE_POLICY: preserve-fix-forward
           PAIRED_FRONTEND_SHA: ${{ inputs.frontend_sha }}
           EDITOR_DEPLOY_PUBLIC_ORIGIN: ${{ vars.EDITOR_DEPLOY_PUBLIC_ORIGIN }}
         run: bash deploy/deploy-main.sh backend "$GITHUB_SHA" "$PAIRED_FRONTEND_SHA"
       - name: Complete Problems bridge provisioning
         if: steps.deploy_main.outcome == 'success'
         run: python3 deploy/configure-problems.py finish --receipt "$RUNNER_TEMP/editor-problems-stage.json"
-      - name: Restore Problems settings after a failed deployment
+      - name: Preserve Problems settings after a failed deployment
         if: failure() && steps.deploy_main.outcome != 'success'
-        run: python3 deploy/configure-problems.py rollback --receipt "$RUNNER_TEMP/editor-problems-stage.json"
+        run: echo 'Staged bridge settings are retained for a corrected deployment; automatic restoration is disabled.'

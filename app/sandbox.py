@@ -11,7 +11,7 @@ import time
 import threading
 from functools import wraps
 from uuid import uuid4
-from .parallel import execution_budget, check_stopped
+from .parallel import execution_budget, check_stopped, memory_budget, memory_required
 from .workspace_registry import WorkspaceRegistry
 from .taskfs_docker import DockerTaskFilesystem, resolve_helper_image, policy_fingerprint
 from .workspace_cleanup import (recover as recover_workspaces, require_ready as require_workspace_ready,
@@ -22,7 +22,7 @@ from .config import get_settings
 from .db import uid
 from .schema import safe_name
 from .storage import read_blob
-from .execution_protocol import MAX_FILES_BYTES, validate_result
+from .execution_protocol import MAX_FILES_BYTES, validate_result, compiler_artifact_budget, BATCH_PROTOCOL, TOOL_KINDS
 from .runtime_policy import (JAVA, JAVAC, PYTHON, with_runtime_limits, compilation_plan,
     prepare_compiler_files, execution_environment, compiler_artifact_executable)
 from .judge_catalog import CATALOG_ID, CATALOG_DIGEST, bundle_profile, profile_for_language, runtime_profile_id, canonical_language
@@ -59,9 +59,18 @@ class Program:
 def compile_once(function):
     @wraps(function)
     def wrapped(self, *args, **kwargs):
+        source = args[0] if args else kwargs["source"]
+        key = (source["name"], source["sha256"], kwargs.get("is_solution", args[2] if len(args) > 2 else False))
+        self.check_cancelled()
         with self.compile_lock:
+            lock = self.compile_locks.setdefault(key, threading.RLock())
+        while not lock.acquire(timeout=.1):
+            self.check_cancelled()
+        try:
             self.check_cancelled()
             return function(self, *args, **kwargs)
+        finally:
+            lock.release()
     return wrapped
 
 
@@ -86,6 +95,7 @@ class Sandbox:
                 check_cancelled()
             self.check_cancelled = check
             self.compile_lock = threading.RLock()
+            self.compile_locks = {}
             self.programs = {}
             self.images = {}
             self.taskfs_helper_image = None
@@ -146,10 +156,31 @@ class Sandbox:
         return path
 
     def execute(self, *args, **kwargs):
-        with execution_budget(self.settings.execution_concurrency, self.check_cancelled):
-            return self._execute(*args, **kwargs)
+        role = kwargs.get("tool_kind")
+        weighted = (self.agent_transport is not None and role in TOOL_KINDS
+                    and self.agent_transport.context.get("tool_batch_protocol") == BATCH_PROTOCOL)
+        concurrency = (self.settings.nonjudging_concurrency if weighted and role != "compile"
+                       else self.settings.execution_concurrency)
+        with execution_budget(concurrency, self.check_cancelled):
+            if not weighted:
+                return self._execute(*args, **kwargs)
+            folder = kwargs.get("folder", args[0] if args else None)
+            stdin = kwargs.get("stdin", args[2] if len(args) > 2 else b"")
+            input_bytes = len(stdin)
+            # Reserve before read_bytes/base64/ZIP creates any input copies.
+            for path in folder.rglob("*"):
+                if path.is_symlink():
+                    raise SandboxError("심볼릭 링크는 실행 자료로 사용할 수 없습니다.")
+                if path.is_file() and path.name not in {".input", ".editor-job.json"}:
+                    input_bytes += path.stat().st_size
+            output_bytes = kwargs.get("output_bytes", args[5] if len(args) > 5 else 1048576)
+            language = kwargs.get("compile_language")
+            artifact_bytes = compiler_artifact_budget(language) if language is not None else 32 * 1024**2
+            required = memory_required(input_bytes, output_bytes, artifact_bytes)
+            with memory_budget(required, self.check_cancelled):
+                return self._execute(*args, **kwargs)
 
-    def _execute(self, folder, command, stdin=b"", cpu_ms=1000, memory_mb=256, output_bytes=1048576, wall_seconds=None, interactive=None, output_file="stdout", image=None, compile_language=None, export_files=None, environment=None, language_profile_id=None, interactor_profile_id=None):
+    def _execute(self, folder, command, stdin=b"", cpu_ms=1000, memory_mb=256, output_bytes=1048576, wall_seconds=None, interactive=None, output_file="stdout", image=None, compile_language=None, export_files=None, environment=None, language_profile_id=None, interactor_profile_id=None, tool_kind=None):
         self.check_cancelled()
         config = {"command": command, "cpu_ms": cpu_ms, "memory_mb": memory_mb, "output_bytes": output_bytes,
                   "wall_seconds": wall_seconds or cpu_ms / 1000 * 5 + 3, "output_file": output_file, "compile_language": compile_language, "export_files": export_files or []}
@@ -177,7 +208,7 @@ class Sandbox:
                     raise SandboxError("한 실행의 입력·소스·리소스 합계는 512MiB 이하여야 합니다.")
                 files[str(path.relative_to(folder))] = {"base64": base64.b64encode(path.read_bytes()).decode("ascii"), "executable": bool(path.stat().st_mode & 0o111)}
         if self.agent_transport:
-            result = self.agent_transport.execute(config, files, "renderer" if image == self.settings.render_image else "runtime")
+            result = self.agent_transport.execute(config, files, "renderer" if image == self.settings.render_image else "runtime", **({"tool_kind": tool_kind} if tool_kind else {}))
             return self.restore_result(folder, validate_result(result, config), compile_language)
         payload = json.dumps({"config": config, "files": files, **bundle_profile("editor-"+("renderer" if image == self.settings.render_image else "runtime")+"-v2")}).encode()
         # JSON/base64 belongs to the trusted supervisor, not the user process.
@@ -264,8 +295,9 @@ class Sandbox:
         dependencies = [{key: resource.get(key) for key in ("name", "sha256", "kind", "language", "compile_with_solution", "resource_policy")} for resource in resources]
         cache_key = (source["name"], source["sha256"], runtime_profile_id(source["language"]), is_solution,
                      CATALOG_DIGEST, source.get("entry_class"), hashlib.sha256(json.dumps(dependencies, sort_keys=True).encode()).hexdigest())
-        if cache_key in self.programs:
-            return self.programs[cache_key]
+        with self.compile_lock:
+            if cache_key in self.programs:
+                return self.programs[cache_key]
         folder = self.new_folder()
         name, language = safe_name(source["name"]), source["language"]
         (folder / name).write_bytes(read_blob(source["sha256"]))
@@ -310,7 +342,7 @@ class Sandbox:
             argv.extend(units)
         if argv:
             result = self.execute(folder, argv, cpu_ms=120000, memory_mb=2048, output_bytes=64*1024*1024,
-                                  wall_seconds=180, compile_language=language,
+                                  wall_seconds=180, compile_language=language, tool_kind="compile",
                                   environment=execution_environment(language, "/work/run"),
                                   language_profile_id=plan.profile_id)
         else:
@@ -330,7 +362,8 @@ class Sandbox:
             if file.name != "run" and not file.name.startswith(".") and file.is_file():
                 shutil.copy2(file, artifacts / file.name)
         program = Program(name, language, artifacts, cmd, runtime_profile_id(language), CATALOG_DIGEST)
-        self.programs[cache_key] = program
+        with self.compile_lock:
+            self.programs[cache_key] = program
         return program
 
     def copy_program(self, program, folder):
@@ -344,7 +377,7 @@ class Sandbox:
             elif file.is_file():
                 shutil.copy2(file, folder / file.name)
 
-    def run(self, program, stdin=b"", args=(), cpu_ms=1000, memory_mb=256, input_file="stdin", output_file="stdout", files=None, output_bytes=1048576):
+    def run(self, program, stdin=b"", args=(), cpu_ms=1000, memory_mb=256, input_file="stdin", output_file="stdout", files=None, output_bytes=1048576, tool_kind=None):
         if program.runtime_profile_id != runtime_profile_id(program.language) or program.catalog_digest != CATALOG_DIGEST:
             raise SandboxError("runtime_profile_mismatch")
         folder = self.new_folder()
@@ -356,7 +389,7 @@ class Sandbox:
         command = with_runtime_limits(program.command, memory_mb)
         result = self.execute(folder, [*command, *args], stdin, cpu_ms, memory_mb, output_bytes, output_file=output_file,
                               environment=execution_environment(program.language, "/work/run"),
-                              language_profile_id=program.runtime_profile_id)
+                              language_profile_id=program.runtime_profile_id, tool_kind=tool_kind)
         return result
 
     def interactive(self, program, actor, stdin, answer=b"", cpu_ms=1000, memory_mb=256, output_bytes=1048576):

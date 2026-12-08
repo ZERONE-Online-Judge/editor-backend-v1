@@ -75,7 +75,7 @@ def render_statements(job, sandbox):
         for name, content in image_files.items():
             (folder / name).write_bytes(content)
         (folder / "statement.tex").write_text(tex)
-        run = sandbox.execute(folder, ["xelatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode", "statement.tex"], cpu_ms=60000, memory_mb=1024, output_bytes=16 * 1024 * 1024, wall_seconds=90, image=get_settings().render_image, export_files=["statement.pdf"])
+        run = sandbox.execute(folder, ["xelatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode", "statement.tex"], cpu_ms=60000, memory_mb=1024, output_bytes=16 * 1024 * 1024, wall_seconds=90, image=get_settings().render_image, export_files=["statement.pdf"], tool_kind="render")
         pdf_path = folder / "run" / "statement.pdf"
         if run["exit_code"] == 0 and run["status"] == "ok" and pdf_path.is_file():
             pdf_bytes = safe_output(pdf_path, 16 * 1024 * 1024)

@@ -21,7 +21,7 @@ try:
 except OSError: pass
 print(json.dumps({'machine':platform.machine(),'kernel':platform.release(),'cpu':cpu,'python':platform.python_version(),'gcc':version(['g++','--version']),'java':version(['java','-version']),'pypy':version(['pypy3','--version']),'kotlin':version(['kotlinc','-version']),'kotlin_jvm':version(['/usr/local/lib/zoj-jdk/bin/java','-version']),'sandbox_cpu_quota':1}))
 '''
-    result=sandbox.execute(sandbox.new_folder(),['python3','-c',script],cpu_ms=10000,memory_mb=512,output_bytes=16384)
+    result=sandbox.execute(sandbox.new_folder(),['python3','-c',script],cpu_ms=10000,memory_mb=512,output_bytes=16384,tool_kind="package-build")
     if result['status']!='ok' or result['exit_code']!=0:
         raise ValueError('재현 패키지의 실제 실행 환경 정보를 확인하지 못했습니다.')
     return json.loads(result['output'])

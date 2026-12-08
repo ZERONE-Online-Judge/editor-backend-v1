@@ -53,6 +53,7 @@ def test_pipeline_executes_each_validator_once_with_the_same_input_and_scope():
     assert [name for name, _, _ in calls] == ["validator.cpp", "second.cpp", "third.cpp"]
     assert all(content == b"2 3\n" and options == {
         "args": ["--testset", "samples", "--group", "small"], "cpu_ms": 10000, "memory_mb": 512,
+        "tool_kind": "validator",
     } for _, content, options in calls)
     assert pipeline.doc == original
 

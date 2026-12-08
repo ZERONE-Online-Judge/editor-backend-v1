@@ -2,11 +2,43 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager
-from threading import BoundedSemaphore, Event, Lock, local
+from threading import BoundedSemaphore, Condition, Event, Lock, local
 
 _context = local()
 _budgets = {}
 _budget_lock = Lock()
+MEMORY_BUDGET_BYTES = 8192 * 1024**2
+_memory_condition = Condition()
+_memory_used = 0
+
+
+def memory_required(input_bytes, output_bytes, artifact_bytes=0):
+    # Raw/base64/JSON/ZIP copies plus bounded metadata. This is admission,
+    # not a claim that Python or the OS enforces a resident-memory limit.
+    return 6 * (input_bytes + output_bytes + artifact_bytes) + 64 * 1024**2
+
+
+@contextmanager
+def memory_budget(required_bytes, check):
+    global _memory_used
+    if type(required_bytes) is not int or required_bytes < 0:
+        raise ValueError("Invalid Editor memory reservation")
+    # Preserve valid single-request caps: an oversized estimate runs alone.
+    charge = min(required_bytes, MEMORY_BUDGET_BYTES)
+    with _memory_condition:
+        while _memory_used + charge > MEMORY_BUDGET_BYTES:
+            check_stopped()
+            check()
+            _memory_condition.wait(.1)
+        check_stopped()
+        check()
+        _memory_used += charge
+    try:
+        yield
+    finally:
+        with _memory_condition:
+            _memory_used -= charge
+            _memory_condition.notify_all()
 
 
 class ParallelStopped(RuntimeError):

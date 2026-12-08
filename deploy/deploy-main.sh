@@ -6,6 +6,8 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 component=${1:?backend, frontend or rollback}
 event_sha=${2:-}
 paired_frontend_sha=${3:-}
+failure_policy=${EDITOR_DEPLOY_FAILURE_POLICY:-restore}
+[[ $failure_policy == restore || $failure_policy == preserve-fix-forward ]] || exit 2
 [[ $component == backend || $component == frontend || $component == rollback ]] || exit 2
 [[ $component == rollback || $event_sha =~ ^[a-f0-9]{40}$ ]] || exit 2
 [[ -z $paired_frontend_sha || ( $component == backend && $paired_frontend_sha =~ ^[a-f0-9]{40}$ ) ]] || exit 2
@@ -133,6 +135,13 @@ on_failure() {
     local status=$?
     trap - EXIT INT TERM
     if (( status != 0 && ! committed )); then
+        if [[ $failure_policy == preserve-fix-forward ]]; then
+            printf 'status=%s\nprevious_release=%s\ntraffic_snapshot=%s\ncompose_snapshot=%s\ngateway_backup=%s\n' \
+                "$status" "$previous" "$old_traffic" "$compose_snapshot" "$gateway_backup" \
+                > "$root/config/forward-fix-required" || true
+            echo 'Deployment failed; current services and private deployment evidence were preserved for a corrected deployment. Automatic restoration is disabled.' >&2
+            exit "$status"
+        fi
         echo 'Deployment failed; restoring the last healthy traffic and worker.' >&2
         if ! restore_previous; then
             printf 'Recovery incomplete; verify traffic and both workers before removing this file.\n' > "$root/config/recovery-required"

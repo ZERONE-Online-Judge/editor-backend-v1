@@ -207,6 +207,8 @@ def archive(pipeline, name, set_name, tests, attempt):
         manifest["scoring_mode"] = "ioi"
     if getattr(pipeline, "reference_output", False):
         manifest["reference_output"] = True
+        if getattr(pipeline, "reference_output_batch", False):
+            manifest["reference_output_batch"] = True
     path = pipeline.sandbox.root / (operation + ".judge.zip")
     try:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -236,6 +238,8 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
     done = False
     attempted = False
     common = core_judge.enabled()
+    guarded = getattr(pipeline, "reference_batch_owner", False)
+    intent = path.with_suffix(".intent")
     def check():
         pipeline.sandbox.check_cancelled()
         if cancellation.is_set():
@@ -247,6 +251,11 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
 
     try:
         check()
+        if guarded:
+            if not common:
+                raise SandboxError("정답 생성 묶음의 공용 채점 연결을 확인하지 못했습니다.")
+            intent.touch(mode=0o600)
+            intent.write_text(json.dumps({"protocol": "editor-reference-batch-v1"}))
         attempted = True
         if common:
             run = request_with_retry(core_judge.snapshot_submit, path,
@@ -286,17 +295,22 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
                 "agent_version": run.get("agent_version"), "runtime_revision": run["runtime_revision"],
                 "testcase_count": len(tests), **result, "cases": rows}
     finally:
-        if path:
-            path.unlink(missing_ok=True)
+        stopped = not attempted
         if attempted and not done:
             try:
                 endpoint = "/api/editor/judge/runs/" + run_id if run_id else "/api/editor/judge/run-operations/" + path.stem
                 if common:
-                    core_judge.cancel(run_id or path.name.split(".", 1)[0])
+                    operation = run_id or path.name.split(".", 1)[0]
+                    receipt = core_judge.cancel(operation)
+                    stopped = not guarded or core_judge.owner_authority_closed(receipt, operation)
                 else:
                     remote("DELETE", endpoint, user, timeout=15)
+                    stopped = True
             except Exception:
                 pass
+        if not guarded or done or stopped:
+            path.unlink(missing_ok=True)
+            intent.unlink(missing_ok=True)
 
 
 def observed_cases(pipeline, user, set_name, tests, run):
@@ -330,7 +344,10 @@ def observed_cases(pipeline, user, set_name, tests, run):
                 except (HTTPException, ValueError, KeyError):
                     output_error = "실제 출력 파일을 가져오지 못했습니다. 원본 채점 기록은 유지됩니다."
             actual_sha = cache.get(key)
+        timing_keys = ("timeout_origin", "cpu_runtime_ms", "cpu_limit_ms", "wall_runtime_ms", "wall_limit_ms",
+                       "attempts", "retry_reason", "initial_attempt", "confirmation_attempt", "confirmation_affinity")
         result.append({"testset": set_name, "index": test["index"], "verdict": VERDICTS[record["final_status"]],
+                       "timing_evidence": {key: record[key] for key in timing_keys if key in record},
                        "cpu_ms": record.get("runtime_ms"), "wall_ms": None, "memory_kb": record.get("memory_kb"),
                        "comment": record.get("judge_message", ""), "group": test.get("group", ""),
                        "score": test.get("points", 0) if record["final_status"] == "accepted" else 0,
@@ -344,21 +361,26 @@ def observed_cases(pipeline, user, set_name, tests, run):
 
 def verify_solution(pipeline, user, name, cancellation):
     from .expectations import expected_tag, evaluate
+    from .time_limit_warning import annotate, effective_time_limit_ms, summarize, verification_warnings
     source = pipeline.doc["solutions"][name]
     if source["tag"] == "NR":
         return {"name": name, "tag": "NR", "matched": True, "cases": [], "skipped": True, "judge_runs": []}
     cases, records = [], []
+    selected_for_warning = {}
+    time_limit_ms = effective_time_limit_ms(pipeline.doc, LANGUAGES[source["language"]])
     complete = True
     sets = selected_testsets(pipeline.doc, pipeline.job.options, pipeline.job.kind)
     for set_name, tests in pipeline.result["testsets"].items():
         if set_name not in sets:
             continue
         remaining = [t for t in tests if (pipeline.job.kind == "package" or not pipeline.job.options["test_indices"] or t["index"] in pipeline.job.options["test_indices"]) and expected_tag(source, set_name, t.get("group", ""), pipeline.doc["testsets"])[0] != "NR"]
+        selected_for_warning[set_name] = remaining
         for batch in testcase_batches(pipeline, name, remaining):
             record = run_batch(pipeline, user, name, set_name, batch, 0, cancellation)
             records.append({key: value for key, value in record.items() if key not in {"cases", "testcase_results"}})
             verdict = VERDICTS[record["status"]]
-            observed = record.get("cases", [])
+            observed = [annotate(case, time_limit_ms, expected_ac=expected_tag(source, set_name,
+                        case.get("group", ""), pipeline.doc["testsets"])[0] in {"MA", "OK"}) for case in record.get("cases", [])]
             set_complete = bool(record.get("full_suite_complete")) and {case["index"] for case in observed} == {test["index"] for test in batch}
             complete = complete and set_complete
             cases.extend(observed)
@@ -378,7 +400,9 @@ def verify_solution(pipeline, user, name, cancellation):
     score_scope = {set_name: expanded_tests(pipeline.doc["testsets"][set_name]) for set_name in sets}
     return {"name": name, "tag": source["tag"], **expectations, "matched": complete and expectations["matched"],
             "cases": sorted(cases, key=case_order(pipeline.doc)), "skipped": False,
-            "complete": complete, "judge_runs": records, **score_results(pipeline.doc, score_scope, cases)}
+            "complete": complete, "judge_runs": records, "warnings": summarize(cases),
+            "verification_warnings": verification_warnings(pipeline.doc, source, selected_for_warning, cases, complete=complete),
+            **score_results(pipeline.doc, score_scope, cases)}
 
 
 def verify(pipeline):

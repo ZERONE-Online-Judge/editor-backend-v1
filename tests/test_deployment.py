@@ -242,6 +242,25 @@ def test_failed_old_worker_drain_resumes_without_stopping_active_jobs(deployment
     assert (deployment.root/'config/release.env').read_text() == deployment.release
 
 
+def test_explicit_fix_forward_preserves_switched_traffic_and_private_evidence(deployment):
+    result = deployment.run(public_fail=True, EDITOR_DEPLOY_FAILURE_POLICY='preserve-fix-forward')
+    assert result.returncode != 0
+    assert 'api-green' in (deployment.root/'config/traffic/active.conf').read_text()
+    assert not any(args[-2:] == ['SIGUSR2', 'worker-blue'] for args in commands_of(deployment, 'kill'))
+    assert (deployment.root/'config/forward-fix-required').is_file()
+    assert (deployment.root/'config/release.env').read_text() == deployment.release
+    evidence = dict(line.split('=', 1) for line in (deployment.root/'config/forward-fix-required').read_text().splitlines())
+    for field in ('previous_release', 'traffic_snapshot', 'compose_snapshot', 'gateway_backup'):
+        assert Path(evidence[field]).exists()
+
+
+def test_invalid_failure_policy_stops_before_deployment_commands(deployment):
+    result = deployment.run(EDITOR_DEPLOY_FAILURE_POLICY='typo')
+    assert result.returncode != 0
+    assert not (deployment.root/'commands.jsonl').exists()
+    assert (deployment.root/'config/traffic/active.conf').read_text() == deployment.traffic
+
+
 def test_worker_color_is_independent_after_frontend_only_switch(deployment):
     release = deployment.release.replace('EDITOR_ACTIVE_SLOT=blue', 'EDITOR_ACTIVE_SLOT=green')
     release += f'EDITOR_GREEN_API_IMAGE=zoj-editor-api:{OLD}\nEDITOR_GREEN_FRONTEND_IMAGE=zoj-editor-frontend:{FRONT}\nEDITOR_GREEN_BACKEND_SHA={OLD}\n'

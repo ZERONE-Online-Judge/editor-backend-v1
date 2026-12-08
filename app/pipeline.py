@@ -10,7 +10,7 @@ from .parallel import ordered_work
 from .domain import expanded_tests
 from .sandbox import SandboxError, VENDOR
 from .agent_sandbox import AgentSandbox as Sandbox, require_agent_job
-from .storage import put_blob, read_blob
+from .storage import put_blob, read_blob, blob_path
 from .scoring import score_results
 from .execution_limits import MAX_GENERATOR_ARGUMENTS, GENERATOR_CPU_MS, GENERATOR_MEMORY_MB, GENERATOR_OUTPUT_BYTES, SOLUTION_OUTPUT_BYTES
 from .stress_search import StressSearch
@@ -34,9 +34,14 @@ class Pipeline:
             self.actor_account_id = user.central_account_id
             context = {"email": user.email, "job_kind": job.kind,
                        "runtime_revision": job.options.get("execution_revision", "editor-agent-v1"),
-                       "actor_account_id": self.actor_account_id}
+                       "actor_account_id": self.actor_account_id,
+                       **{key: job.options[key] for key in ("tool_batch_protocol", "tool_batch_max_wire_bytes", "tool_batch_max_result_bytes") if key in job.options}}
         self.parallelism = min(get_settings().test_parallelism, get_settings().execution_concurrency)
+        self.preparation_parallelism = (get_settings().nonjudging_concurrency if
+            job.options.get("tool_batch_protocol") == "editor-tool-batch-v1" or
+            job.options.get("reference_batch_protocol") == "editor-reference-batch-v1" else self.parallelism)
         self.program_lock = threading.RLock()
+        self.program_locks = {}
         self.blob_lock = threading.Lock()
         self.sandbox = Sandbox(check_cancelled, remote_context=context)
         self.result = {"summary": "자료를 준비하고 있습니다.", "progress": 0, "events": [], "testsets": {}, "solutions": [], "unit_tests": []}
@@ -63,6 +68,8 @@ class Pipeline:
             self.sandbox.agent_transport.on_result = record_execution
         self.remote_judging = job.options.get("execution_backend") == "zoj" and job.kind in {"verify", "package", "stress"}
         self.native_reference = job.options.get("reference_output_protocol") == "editor-reference-output-v1"
+        from .reference_generation import coalescer
+        self.reference_coalescer = coalescer(self) if job.options.get("reference_batch_protocol") == "editor-reference-batch-v1" else None
         self.stress_judge_budget = threading.BoundedSemaphore(get_settings().judge_concurrency)
         self.result["runtime"] = {"backend": "zoj", "runtime_revision": job.options.get("judge_revision") or job.options.get("reference_revision")} if self.remote_judging or self.native_reference else runtime
         if self.remote_judging or self.native_reference:
@@ -91,17 +98,47 @@ class Pipeline:
             db.commit()
             return value["sha256"]
 
-    def work(self, function, items):
-        return ordered_work(function, items, getattr(self, "parallelism", 1), self.sandbox.check_cancelled)
+    def work(self, function, items, *, nonjudging=False):
+        workers = getattr(self, "parallelism", 1)
+        if nonjudging:
+            workers = self.preparation_workers(items)
+        return ordered_work(function, items, workers, self.sandbox.check_cancelled)
+
+    def preparation_workers(self, items):
+        legacy = min(getattr(self, "parallelism", 1), 4)
+        maximum = getattr(self, "preparation_parallelism", legacy)
+        # Raw inputs/answers returned by futures live until the ordered consumer
+        # stores them. Bound that outside-reservation resident set separately.
+        for test in items:
+            for field in ("input_sha", "answer_sha"):
+                sha = test.get(field)
+                if not sha:
+                    # New generated input/answer has the existing 128MiB cap.
+                    continue
+                try:
+                    if blob_path(sha).stat().st_size > 64 * 1024**2:
+                        return legacy
+                except OSError:
+                    return legacy
+        return maximum
 
     def program(self, name, solution=False):
+        self.sandbox.check_cancelled()
         with self.program_lock:
+            lock = self.program_locks.setdefault((name, solution), threading.RLock())
+        while not lock.acquire(timeout=.1):
+            self.sandbox.check_cancelled()
+        try:
+            self.sandbox.check_cancelled()
             return self._program(name, solution)
+        finally:
+            lock.release()
 
     def _program(self, name, solution=False):
         key = (name, solution)
-        if key in self.programs:
-            return self.programs[key]
+        with self.program_lock:
+            if key in self.programs:
+                return self.programs[key]
         sources = self.doc["solutions"] if solution else self.doc["files"]
         if name.startswith("std::"):
             standard = name.removeprefix("std::")
@@ -114,7 +151,8 @@ class Pipeline:
             source = sources[name]
         self.event(f"컴파일 · {source['name']}")
         program = self.sandbox.compile(source, list(self.doc["files"].values()), is_solution=solution)
-        self.programs[key] = program
+        with self.program_lock:
+            self.programs[key] = program
         return program
 
     def generator(self, command):
@@ -128,7 +166,7 @@ class Pipeline:
                 raise SandboxError(f"생성기 파일을 찾을 수 없습니다: {name}")
             name = matches[0]
         program = self.program(name)
-        result = self.sandbox.run(program, args=tokens[1:], cpu_ms=GENERATOR_CPU_MS, memory_mb=GENERATOR_MEMORY_MB, output_bytes=GENERATOR_OUTPUT_BYTES)
+        result = self.sandbox.run(program, args=tokens[1:], cpu_ms=GENERATOR_CPU_MS, memory_mb=GENERATOR_MEMORY_MB, output_bytes=GENERATOR_OUTPUT_BYTES, tool_kind="generator")
         if result["status"] != "ok" or result["exit_code"] != 0:
             raise SandboxError(f"입력 생성 실패: {command}\n{result['stderr']}")
         return normalize_test_bytes(result["output"])
@@ -141,14 +179,14 @@ class Pipeline:
             args = ["--testset", testset]
             if group:
                 args += ["--group", group]
-            result = self.sandbox.run(program, input_bytes, args=args, cpu_ms=10000, memory_mb=512)
+            result = self.sandbox.run(program, input_bytes, args=args, cpu_ms=10000, memory_mb=512, tool_kind="validator")
             if result["status"] != "ok" or result["exit_code"] != 0:
                 return False, result
         return True, result
 
     def checker(self, input_bytes, actual, answer, points=0):
         program = self.program(self.doc["checker"])
-        result = self.sandbox.run(program, files={"test.in": input_bytes, "test.out": actual, "test.ans": answer}, args=["test.in", "test.out", "test.ans"], cpu_ms=10000, memory_mb=512)
+        result = self.sandbox.run(program, files={"test.in": input_bytes, "test.out": actual, "test.ans": answer}, args=["test.in", "test.out", "test.ans"], cpu_ms=10000, memory_mb=512, tool_kind="checker")
         if result["status"] != "ok":
             return "JUDGE_ERROR", result
         verdict = {0: "AC", 1: "WA", 2: "PE", 3: "JUDGE_ERROR"}.get(result["exit_code"], "JUDGE_ERROR")
@@ -224,7 +262,7 @@ class Pipeline:
             def prepare_case(test):
                 return prepare_test(self, test, set_name, mode, frozen, main)
             chosen = [test for test in saved if not indices or test["index"] in indices]
-            with self.work(prepare_case, chosen) as results:
+            with self.work(prepare_case, chosen, nonjudging=True) as results:
                 for row, sha, input_bytes, answer in results:
                     if sha in seen and not self.doc["info"]["skip_duplicate_validation"]:
                         from .job_errors import AssessmentFailure

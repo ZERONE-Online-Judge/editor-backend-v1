@@ -51,14 +51,17 @@ def request(method, path, *, package=None, payload=None, timeout=120, raw=False,
         raise HTTPException(503, {"message": "공용 채점기에 연결할 수 없습니다."}) from error
 
 
-def task_submit(path, digest, operation_id, runtime, kind, *, actor_account_id=None):
+def task_submit(path, digest, operation_id, runtime, kind, *, actor_account_id=None, task_type="editor-execute-v1", command_count=None):
+    if task_type not in {"editor-execute-v1", "editor-tool-batch-v1"}:
+        raise ValueError("Unsupported Editor task type")
     request("PUT", "/artifacts/" + digest, package=path, raw=True)
     return request("POST", "/jobs", actor_account_id=actor_account_id, payload={
         "id": operation_id,
-        "assignment": {**bundle_profile("editor-renderer-v2" if runtime == "renderer" else "editor-runtime-v2"), "task_type": "editor-execute-v1", "submission": {"submission_id": operation_id,
+        "assignment": {**bundle_profile("editor-renderer-v2" if runtime == "renderer" else "editor-runtime-v2"), "task_type": task_type, "submission": {"submission_id": operation_id,
                         "submission_kind": "editor_execution"}, "input_url": "artifact://" + digest,
-                        "input_sha256": digest, "runtime": runtime},
-        "required_capabilities": ["editor-execute-v1", "editor-zoj-runtime-v1", CATALOG_CAPABILITY],
+                        "input_sha256": digest, "runtime": runtime,
+                        **({"command_count": command_count} if task_type == "editor-tool-batch-v1" and command_count is not None else {})},
+        "required_capabilities": sorted({"editor-execute-v1", "editor-zoj-runtime-v1", CATALOG_CAPABILITY, task_type}),
         "queue": "bulk" if kind == "stress" else "normal",
     })
 
@@ -70,8 +73,14 @@ def job(job_id):
     return value
 
 
+def owner_authority_closed(receipt, operation):
+    """Core authority/terminal acknowledgement, not proof of remote child drain."""
+    return (isinstance(receipt, dict) and receipt.get("id") == operation
+            and receipt.get("status") in {"cancelled", "completed", "failed"})
+
+
 def cancel(job_id):
-    request("DELETE", "/jobs/" + job_id, timeout=15)
+    return request("DELETE", "/jobs/" + job_id, timeout=15)
 
 
 def snapshot_submit(path, *, actor_account_id=None):

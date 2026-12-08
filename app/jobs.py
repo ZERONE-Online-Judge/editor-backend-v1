@@ -367,6 +367,9 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
         if caps.get("reference_output_protocol") != PROTOCOL or caps.get("reference_output_online_nodes", 0) < 1:
             fail("reference_agents_unavailable", "정답 생성용 ZOJ 채점 에이전트가 준비되지 않았습니다. 잠시 후 다시 요청하세요.", 503)
         options.update(reference_output_protocol=PROTOCOL, reference_revision=caps["runtime_revision"])
+        from . import core_judge
+        if core_judge.enabled() and caps.get("reference_batch_protocol") == "editor-reference-batch-v1" and caps.get("reference_batch_online_nodes", 0) > 0:
+            options["reference_batch_protocol"] = caps["reference_batch_protocol"]
     if uses_judge:
         from .judge_bridge import compatible, capabilities
         compatible(doc, options, values.kind)
@@ -387,6 +390,11 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
         if execution.get("protocol") != "editor-execute-v1" or execution.get("online_nodes", 0) < 1:
             fail("execution_agents_unavailable", "Editor 실행이 허용된 채점 에이전트가 준비되지 않았습니다. 관리자에게 문의하세요.", 503)
         options["execution_revision"] = execution["runtime_revision"]
+        if execution.get("tool_batch_protocol") == "editor-tool-batch-v1" and execution.get("tool_batch_online_nodes", 0) > 0:
+            options["tool_batch_protocol"] = execution["tool_batch_protocol"]
+            for key in ("tool_batch_max_wire_bytes", "tool_batch_max_result_bytes"):
+                if type(execution.get(key)) is int and execution[key] > 0:
+                    options[key] = execution[key]
     # Admission checks run before creating derived data. Keep source identity
     # intact; execution uses a canonical snapshot without changing its source.
     # Match coordinator ordering before normalization can lock the Problem

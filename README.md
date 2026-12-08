@@ -362,6 +362,15 @@ split into bounded 512 MiB requests without dropping cases. This requires
 ZOJ API and judge agent 0.2.27 or later before updating Editor workers.
 Participant submission output limits are unchanged.
 
+Capability가 있는 비채점 준비 작업은 `EDITOR_NONJUDGING_CONCURRENCY`
+(기본/최대 12)로 최대 3개 묶음, 묶음당 최대 4개 도구를 실행합니다.
+프로세스 공용 8GiB 가중 예산을 입력 읽기 전에 예약하며, 큰 기존 입력이나
+크기를 확인하지 못한 입력은 준비 fanout을 최대 4로 유지합니다.
+기존 `EDITOR_TEST_PARALLELISM=4`, `EDITOR_EXECUTION_CONCURRENCY=4` 및
+`EDITOR_JUDGE_CONCURRENCY=3`의 일반 채점·stress·컴파일 경로는 유지합니다.
+상세한 메모리 입장 정책과 검증 보조 경고는
+[docs/execution-batches.md](docs/execution-batches.md)를 확인하세요.
+
 ### Folder package exports
 
 `POST /api/folders/{id}/package-exports` snapshots the selected folder's

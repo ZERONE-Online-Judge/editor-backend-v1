@@ -102,7 +102,10 @@ def cleanup_external(root):
             try:
                 if value.get("core"):
                     from . import core_judge
-                    core_judge.cancel(operation)
+                    receipt = core_judge.cancel(operation)
+                    marker = path.read_text()
+                    if marker and json.loads(marker).get("protocol") == "editor-tool-batch-v1" and not core_judge.owner_authority_closed(receipt, operation):
+                        return False
                 else:
                     if not isinstance(value.get("email"), str) or not value["email"]:
                         return False
@@ -110,6 +113,16 @@ def cleanup_external(root):
                     remote("DELETE", "/api/editor/judge/task-operations/"+operation,
                            SimpleNamespace(email=value["email"]), timeout=15)
             except Exception:
+                return False
+        for path in root.glob("*.judge.intent"):
+            operation = path.name.removesuffix(".judge.intent")
+            if not re.fullmatch(r"[a-f0-9]{32}", operation):
+                continue
+            marker = json.loads(path.read_text())
+            if not value.get("core") or marker.get("protocol") != "editor-reference-batch-v1":
+                return False
+            from . import core_judge
+            if not core_judge.owner_authority_closed(core_judge.cancel(operation), operation):
                 return False
         return True
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
