@@ -49,10 +49,10 @@ def add(archive, job, report):
     archive.write(ROOT/'app/language_limits.py','replay/engine/language_limits.py')
     archive.write(ROOT/'app/parallel.py','replay/engine/parallel.py')
     archive.write(ROOT/'app/workspace_registry.py','replay/engine/workspace_registry.py')
-    for name in ['taskfs.py','taskfs_docker.py']:
+    for name in ['taskfs.py','taskfs_docker.py','taskfs_helper.py']:
         archive.write(ROOT/'app'/name,'replay/engine/'+name)
     archive.write(ROOT/'taskfs/Dockerfile','replay/taskfs/Dockerfile')
-    for name in ['taskfs.py','workspace_registry.py']:
+    for name in ['taskfs.py','workspace_registry.py','taskfs_helper.py']:
         archive.write(ROOT/'app'/name,'replay/taskfs/app/'+name)
     cleanup=(ROOT/'app/workspace_cleanup.py').read_text().replace('from .config import ', 'from .support import ')
     archive.writestr('replay/engine/workspace_cleanup.py',cleanup)

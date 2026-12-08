@@ -183,10 +183,13 @@ def test_helper_pool_is_shared_across_invocations_not_workspaces(tmp_path):
     assert one.value['helper']!=two.value['helper'] and one.value['volume']!=two.value['volume']
 
 
-def test_helper_cli_geometry_and_reservation_are_server_fixed(tmp_path):
-    manager=client.DockerTaskFilesystem(tmp_path,'editor-run-a',{},helper_image='sha256:'+'a'*64)
+@pytest.mark.parametrize('image',[None,'sha256:'+'a'*64])
+def test_helper_cli_geometry_and_reservation_are_server_fixed(tmp_path,image):
+    manager=client.DockerTaskFilesystem(tmp_path,'editor-run-a',{},helper_image=image,
+                                       pool_root=tmp_path/'.taskfs' if image is None else None)
     for action in ['serve','status','close']:
         args=manager._helper_args(action)
+        assert args[2]==('app.taskfs_helper' if image is not None and action=='serve' else 'app.taskfs')
         assert args[args.index('--root')+1]=='/state/.taskfs'
         assert args[args.index('--extra-reserved-bytes')+1]==str(3*1024**3)
         assert args[args.index('--bytes')+1]==str(4*1024**3)
@@ -199,7 +202,14 @@ def helper(direct,monkeypatch,tmp_path):
     manager=client.DockerTaskFilesystem(workspace,'editor-run-'+uuid4().hex,
         {'zoj.editor.api.workspace':'synthetic'},helper_image='sha256:'+'b'*64)
     original=client.docker
-    objects['image',manager.value['helper_image']]={'Id':manager.value['helper_image'],'Config':{'Labels':{'zoj.taskfs.protocol':'v1',**{'zoj.taskfs.source.'+k.removesuffix('.py'):v for k,v in manager.value['helper_sources'].items()}}}}
+    objects['image',manager.value['helper_image']]={'Id':manager.value['helper_image'],'Config':{'Labels':{'zoj.taskfs.protocol':'v1','zoj.taskfs.helper_lifetime':'close-ack-v1',**{'zoj.taskfs.source.'+k.removesuffix('.py'):v for k,v in manager.value['helper_sources'].items()}}}}
+    prior_inspect=client.inspect
+    def inspect(kind,name):
+        value=prior_inspect(kind,name)
+        if value is None and kind=='container':
+            return next((v for (k,n),v in objects.items()if k=='container'and v.get('Id')==name),None)
+        return value
+    monkeypatch.setattr(client,'inspect',inspect)
     folder=Path('/state/.taskfs')/('task-'+manager.token)
     ready={'ready':True,'token':manager.token,'stage':'mounted','size_bytes':client.DISK_BYTES,
         'inode_limit':client.DISK_INODES,'extra_reserved_bytes':client.OPAQUE_EXTRA_BYTES,
@@ -211,7 +221,7 @@ def helper(direct,monkeypatch,tmp_path):
             events.append(args)
             assert '/var/run/docker.sock' not in ' '.join(args)
             name=args[args.index('--name')+1]
-            objects['container',name]={'Name':'/'+name,'Image':manager.value['helper_image'],
+            objects['container',name]={'Id':('c'if name.endswith('-close')else'a')*64,'Name':'/'+name,'Image':manager.value['helper_image'],
                 'Config':{'Labels':manager.labels},'State':{'Running':True,'ExitCode':0}}
             if 'close' in args:
                 objects['container',name]['State']['Running']=False
@@ -221,8 +231,12 @@ def helper(direct,monkeypatch,tmp_path):
         if args[0]=='exec':
             events.append(args)
             assert args[args.index('app.taskfs')+1]=='close'
-            objects['container',manager.value['helper']]['State']['Running']=False
             return json.dumps({'closed':True,'token':manager.token})
+        if args[:2] in (('container','stop'),('container','rm')):
+            item=inspect('container',args[-1]);name=item['Name'].lstrip('/')
+            events.append(args[:2]);events.append(args)
+            if args[1]=='stop':item['State']['Running']=False;return item['Id']
+            del objects['container',name];return item['Id']
         return original(*args,**kw)
     monkeypatch.setattr(client,'docker',docker)
     return manager,objects,events,ready
@@ -345,7 +359,7 @@ def test_helper_recipe_ci_and_replay_freeze_current_canonical_sources():
     compose=(root/'deploy/compose.yaml').read_text()
     assert '  taskfs-helper:' in compose and 'dockerfile: taskfs/Dockerfile' in compose
     source=(root/'app/linux_package.py').read_text()
-    assert "'replay/taskfs/Dockerfile'" in source and "['taskfs.py','taskfs_docker.py']" in source
+    assert "'replay/taskfs/Dockerfile'" in source and "['taskfs.py','taskfs_docker.py','taskfs_helper.py']" in source
 
 
 def test_dead_helper_is_rejected_before_actor_can_start(helper):
@@ -360,7 +374,7 @@ def test_live_helper_lease_release_is_confirmed_before_container_removal(helper,
     original=client.docker
     def still_active(*args,**kw):
         output=original(*args,**kw)
-        if args[0]=='exec':objects['container',manager.value['helper']]['State']['Running']=True
+        if args[:2]==('container','stop'):objects['container',manager.value['helper']]['State']['Running']=True
         return output
     monkeypatch.setattr(client,'docker',still_active)
     clock=iter([0,6]);monkeypatch.setattr(client.time,'monotonic',lambda:next(clock))
@@ -389,3 +403,85 @@ def test_both_helper_close_paths_request_trusted_diagnostics_only(helper, monkey
     assert len(close_calls) == 1
     assert close_calls[0][1]['timeout'] == (120 if stopped else 90)
     assert not manager.receipt.exists()
+
+
+def test_new_helper_remains_alive_until_exact_close_ack_then_exact_cid_stop(helper, monkeypatch):
+    manager, objects, events, _ = helper; manager.open()
+    original = client.docker
+    helper_name = manager.value['helper']
+    cid = objects['container', helper_name]['Id']
+    phases = []
+    def command(*args, **kwargs):
+        if args[0] == 'exec':
+            result = original(*args, **kwargs)
+            assert objects['container', helper_name]['State']['Running'] is True
+            phases.append('close-ack')
+            return result
+        if args[:2] == ('container', 'stop'):
+            assert phases == ['close-ack']
+            assert args == ('container', 'stop', '--time', '5', cid)
+            phases.append('normal-stop')
+        if args[:2] == ('container', 'rm') and args[-1] == cid:
+            assert phases == ['close-ack', 'normal-stop']
+            phases.append('exact-cid-remove')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(client, 'docker', command)
+    manager.close()
+    assert phases == ['close-ack', 'normal-stop', 'exact-cid-remove']
+    assert not manager.receipt.exists()
+
+
+@pytest.mark.parametrize('fault', ['exec_failed', 'bad_ack', 'wrong_cid', 'stop_failed', 'killed', 'oom', 'term_exit', 'replacement'])
+def test_helper_unknowns_never_become_success_or_remove_a_replacement(helper, monkeypatch, fault):
+    manager, objects, events, _ = helper; manager.open()
+    name = manager.value['helper']; cid = objects['container', name]['Id']
+    command, inspection = client.docker, client.inspect
+    executed = []; removed = []
+    def inspect(kind, value):
+        row = inspection(kind, value)
+        if fault == 'wrong_cid' and kind == 'container' and value == cid and row is not None:
+            return {**row, 'Id': 'f' * 64}
+        return row
+    def docker(*args, **kwargs):
+        if args[0] == 'exec':
+            executed.append(args)
+            if fault == 'exec_failed': raise client.DockerTaskFSError('synthetic close exec failed')
+            if fault == 'bad_ack': return json.dumps({'closed': True, 'token': 'f' * 32})
+        if args[:2] == ('container', 'stop'):
+            if fault == 'stop_failed': raise client.DockerTaskFSError('synthetic stop failure')
+            result = command(*args, **kwargs)
+            row = objects['container', name]
+            if fault == 'killed': row['State']['ExitCode'] = 137
+            if fault == 'oom': row['State']['OOMKilled'] = True
+            if fault == 'term_exit': row['State']['ExitCode'] = 143
+            if fault == 'replacement': row['Id'] = 'f' * 64
+            return result
+        if args[:2] == ('container', 'rm') and args[-1] in (cid, name): removed.append(args)
+        return command(*args, **kwargs)
+    monkeypatch.setattr(client, 'inspect', inspect); monkeypatch.setattr(client, 'docker', docker)
+    with pytest.raises(client.DockerTaskFSError): manager.close()
+    assert len(executed) == 1 and removed == []
+    assert manager.receipt.exists() and ('container', name) in objects
+
+
+def test_old_helper_image_is_not_used_for_new_work_but_old_receipt_can_be_recovered(helper, monkeypatch):
+    manager, objects, events, _ = helper
+    legacy = {k: v for k, v in manager.value['helper_sources'].items() if k != 'taskfs_helper.py'}
+    image = objects['image', manager.value['helper_image']]
+    image['Config']['Labels'].pop('zoj.taskfs.helper_lifetime')
+    image['Config']['Labels'].pop('zoj.taskfs.source.taskfs_helper')
+    with pytest.raises(client.DockerTaskFSError, match='lifetime'): manager.open()
+    assert not any(isinstance(e, tuple) and e[0] == 'run' for e in events)
+    # Preserve the historical receipt's source set rather than upgrading it.
+    manager.value['helper_sources'] = legacy; manager._write(); manager.open()
+    recovered = client.DockerTaskFilesystem.from_receipt(manager.receipt)
+    assert recovered.value['helper_sources'] == legacy
+    original = client.docker
+    def old_close(*args, **kwargs):
+        value = original(*args, **kwargs)
+        if args[0] == 'exec': objects['container', manager.value['helper']]['State']['Running'] = False
+        return value
+    monkeypatch.setattr(client, 'docker', old_close)
+    recovered.close()
+    assert not recovered.receipt.exists()
+    assert not any(isinstance(e, tuple) and e[:2] == ('container', 'stop') for e in events)

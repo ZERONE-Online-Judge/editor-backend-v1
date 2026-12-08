@@ -16,7 +16,8 @@ def test_helper_build_and_api_guard_use_same_canonical_engine():
     assert sources['taskfs.py'] == record['sha256']
     dockerfile = (app.parent / 'taskfs/Dockerfile').read_text()
     for name, argument in [('taskfs.py', 'TASKFS_ENGINE_SHA'),
-                           ('workspace_registry.py', 'TASKFS_REGISTRY_SHA')]:
+                           ('workspace_registry.py', 'TASKFS_REGISTRY_SHA'),
+                           ('taskfs_helper.py', 'TASKFS_HELPER_SHA')]:
         declared = re.search(r'^ARG ' + argument + r'=([a-f0-9]{64})$', dockerfile, re.M)
         assert declared is not None and declared.group(1) == sources[name]
         assert sources[name] == hashlib.sha256((app / name).read_bytes()).hexdigest()

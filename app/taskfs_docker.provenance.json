@@ -1,9 +1,10 @@
 {
   "canonical_source": "judge-agent-v1/app/taskfs_docker.py",
-  "sha256": "0a3e20bbd0fe8230eb2e72e7d7519cdd63d572feecd0eff21b38784a41d61e4d",
+  "sha256": "48243d32fcdbaa86d9aeed0be4afd950b7c1dbde499e58206052a16b5578776a",
   "shared_semantics": "Per-invocation finite disk4GiB/inodes65536; separate existing RAM tmp128MiB/shm64MiB; strict owned Docker/loop cleanup",
   "engine_revision": "ff733869dd70c1b2d67a85a71addf329ad532f79",
-  "delta": "Expose bounded schema-validated pinned-helper close causes; no actor output or generic Docker stderr",
+  "delta": "Preserve bounded trusted helper diagnostics; close-ACK lifetime wrapper and exact CID normal stop; canonical TaskFS and registry unchanged",
   "delta_owner": "editor-backend-v1",
-  "base_sha256": "a8e919bc0642d3ebdaf23ed9cdb306c20a5f9618d8f9c5e22c4327d301a24b8f"
+  "base_sha256": "a8e919bc0642d3ebdaf23ed9cdb306c20a5f9618d8f9c5e22c4327d301a24b8f",
+  "previous_sha256": "0a3e20bbd0fe8230eb2e72e7d7519cdd63d572feecd0eff21b38784a41d61e4d"
 }

@@ -30,6 +30,35 @@ def test_api_registry_is_identical_to_canonical_source_provenance():
     assert hashlib.sha256(source.read_bytes()).hexdigest() == value["sha256"]
 
 
+def test_parallel_docker_start_markers_publish_independent_files(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    root = tmp_path / "workspace"
+    root.mkdir(mode=0o700)
+    cleanup.register_metadata(root, "local", None)
+    marker = root / cleanup.OWNER
+    read_text = Path.read_text
+    ready = threading.Barrier(16)
+
+    def read_before_any_writer(path, *args, **kwargs):
+        value = read_text(path, *args, **kwargs)
+        if path == marker and threading.current_thread().name.startswith("start-marker"):
+            ready.wait(timeout=5)
+        return value
+
+    monkeypatch.setattr(Path, "read_text", read_before_any_writer)
+    with ThreadPoolExecutor(max_workers=16, thread_name_prefix="start-marker") as pool:
+        for future in [pool.submit(cleanup.mark_docker_started, root) for _ in range(16)]:
+            future.result(timeout=10)
+    assert json.loads(marker.read_text()) == {
+        "version": 1, "transport": "local", "email": None,
+        "core": False, "docker_started": True,
+    }
+    assert marker.stat().st_mode & 0o777 == 0o600
+    assert not list(root.glob("*.tmp"))
+
+
 def test_multiple_active_sandboxes_are_preserved_without_instance_fence(owned):
     first, second = Sandbox(), Sandbox()
     try:

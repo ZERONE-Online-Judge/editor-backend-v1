@@ -10,6 +10,7 @@
 - 원래 실행 결과와 실제 CPU·아키텍처·컴파일러 버전
 - 해당 릴리스의 고정된 Sandbox 엔진과 표준 라이브러리 전용 실행기
 - 런타임 Dockerfile·감독 코드·네이티브 실행기와 SHA256SUMS
+- TaskFS canonical 소스와 close ACK 수명 wrapper, 해당 세 소스의 해시를 검사하는 helper Dockerfile
 
 압축을 풀고 `python3 replay/replay.py --image IMAGE_ID`를 실행합니다.
 Python 3.10 이상과 Docker, 준비된 런타임 이미지만 필요합니다. API 키,
@@ -21,6 +22,11 @@ Python 3.10 이상과 Docker, 준비된 런타임 이미지만 필요합니다. 
 ID가 있으면 이를 기본으로 사용하며, 없으면 명시적으로 이미지를 지정합니다.
 빌드 레시피의 apt 패키지 버전은 고정되지 않으므로 같은 환경이 필요하면
 원래 이미지 ID와 이미지 아카이브를 사용해야 합니다.
+
+TaskFS helper도 내보낸 `replay/taskfs/Dockerfile`로 준비합니다. 새 export는
+close-ACK 수명 wrapper를 포함하므로 이전 helper 이미지를 그대로 새 엔진에
+연결하지 않습니다. helper 이미지의 소스 label과 고정된 wrapper 해시를 함께
+검사하며, canonical close 응답이 없으면 정리 성공으로 표시하지 않습니다.
 
 실행 결과는 replay-result.json에 저장합니다. 언어별 컴파일·Java 힙·CPU
 시간·메모리·리소스 조건과 범위 기대 판정은 내보낸 Editor 엔진을 사용합니다.

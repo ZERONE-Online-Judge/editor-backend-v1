@@ -54,10 +54,10 @@ def test_linux_package_freezes_engine_sources_tests_and_environment_without_pyth
             assert archive.read(member)==(root/'runner'/relative).read_bytes()
         assert archive.read('replay/engine/go_cache_prog.py')==(root/'app/go_cache_prog.py').read_bytes()
         assert archive.read('replay/engine/zip_safety.py')==(root/'app/zip_safety.py').read_bytes()
-        for module in ['taskfs.py','taskfs_docker.py']:
+        for module in ['taskfs.py','taskfs_docker.py','taskfs_helper.py']:
             assert archive.read('replay/engine/'+module)==(root/'app'/module).read_bytes()
         assert archive.read('replay/taskfs/Dockerfile')==(root/'taskfs/Dockerfile').read_bytes()
-        for module in ['taskfs.py','workspace_registry.py']:
+        for module in ['taskfs.py','workspace_registry.py','taskfs_helper.py']:
             assert archive.read('replay/taskfs/app/'+module)==(root/'app'/module).read_bytes()
         assert b'docker build -t zoj-editor-taskfs:v1 replay/taskfs' in archive.read('README-LINUX.txt')
         assert b'--helper-image' in archive.read('README-LINUX.txt')

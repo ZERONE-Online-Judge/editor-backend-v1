@@ -109,6 +109,8 @@ bash deploy/dev.sh
 
 각 컴파일·테스트·체커 실행의 디스크 작업공간은 4GiB, 파일시스템 inode는 최대 65,536개입니다. RAM 임시 영역인 `/tmp` 128MiB와 `/dev/shm` 64MiB는 별도로 유지하며 각각 inode 65,536개로 제한합니다. 대화형 실행의 두 프로세스는 해당 테스트의 디스크 작업공간을 공유합니다.
 
+로컬 Docker 실행용 TaskFS helper는 canonical TaskFS·registry와 별도의 수명 wrapper를 함께 고정합니다. wrapper는 canonical serve가 반환해도 close 응답을 받기 전까지 컨테이너를 유지합니다. 클라이언트는 정확한 close ACK 뒤 helper CID에 정상 종료를 요청하고 exit 0·non-OOM과 실제 제거를 확인합니다. 이전 helper 이미지는 새 실행에 사용하지 않으며 위 명령으로 다시 빌드해야 합니다. 기존 receipt의 source pin은 바꾸지 않고 원래 회수 경로를 유지합니다. 불명확한 close·종료는 receipt와 상태를 보존합니다.
+
 
 http://127.0.0.1:5190 에서 확인합니다. 개발 스크립트는 별도
 `data/preview` DB를 사용하고 명시적으로 로컬 메일 모드로 실행합니다.

@@ -110,7 +110,7 @@ def labels_match(actual, expected):
             'TaskFS Docker ownership changed')
 
 
-def remove_container(name, labels, image=None):
+def remove_container(name, labels, image=None, expected_cid=None):
     item = inspect('container', name)
     if item is None:
         return
@@ -118,8 +118,12 @@ def remove_container(name, labels, image=None):
     require(item.get('Name') == '/' + name, 'TaskFS container name changed')
     if image is not None:
         require(item.get('Image') == image, 'TaskFS helper image changed')
-    docker('container', 'rm', '-fv', name)
+    if expected_cid is not None:
+        require(item.get('Id')==expected_cid, 'TaskFS container CID changed')
+    docker('container', 'rm', '-fv', expected_cid or name)
     require(inspect('container', name) is None, 'TaskFS actor remains present')
+    if expected_cid is not None:
+        require(inspect('container',expected_cid) is None, 'TaskFS helper CID remains present')
 
 
 def validate_ready(value, token, control_root):
@@ -144,7 +148,7 @@ def validate_ready(value, token, control_root):
 def helper_source_hashes():
     root=Path(__file__).resolve().parent
     return {name:hashlib.sha256((root/name).read_bytes()).hexdigest()
-            for name in ('taskfs.py','workspace_registry.py')}
+            for name in ('taskfs.py','workspace_registry.py','taskfs_helper.py')}
 
 
 def verify_helper_image(item, expected_sources):
@@ -152,6 +156,8 @@ def verify_helper_image(item, expected_sources):
             'Build the trusted taskFS helper image before local execution')
     labels=item.get('Config',{}).get('Labels',{})
     require(labels.get('zoj.taskfs.protocol')=='v1', 'Unsupported taskFS helper image')
+    if 'taskfs_helper.py' in expected_sources:
+        require(labels.get('zoj.taskfs.helper_lifetime')=='close-ack-v1', 'Unsupported taskFS helper lifetime')
     for name,digest in expected_sources.items():
         require(labels.get('zoj.taskfs.source.'+name.removesuffix('.py'))==digest,
                 'TaskFS helper canonical source mismatch')
@@ -217,7 +223,9 @@ class DockerTaskFilesystem:
         require((value['pool_root'] is None) != (value['helper_image'] is None), 'Invalid taskFS backend')
         if value['helper_image'] is not None:
             sources=value['helper_sources']
-            require(isinstance(sources,dict) and set(sources)=={'taskfs.py','workspace_registry.py'}
+            require(isinstance(sources,dict) and set(sources) in (
+                        {'taskfs.py','workspace_registry.py'},
+                        {'taskfs.py','workspace_registry.py','taskfs_helper.py'})
                     and all(isinstance(v,str) and re.fullmatch(r'[a-f0-9]{64}',v) for v in sources.values()),
                     'Changed taskFS helper sources')
             require(IMAGE.fullmatch(value['helper_image']) and value['helper'] == 'zoj-taskfs-helper-'+token
@@ -250,7 +258,8 @@ class DockerTaskFilesystem:
             if not exclusive: target.unlink(missing_ok=True)
 
     def _helper_args(self, action):
-        return ['python', '-m', 'app.taskfs', action, '--root', '/state/.taskfs', '--token', self.token,
+        module='app.taskfs_helper' if action=='serve' and 'taskfs_helper.py' in (self.value['helper_sources'] or {}) else 'app.taskfs'
+        return ['python', '-m', module, action, '--root', '/state/.taskfs', '--token', self.token,
                 '--bytes', str(DISK_BYTES), '--inodes', str(DISK_INODES),
                 '--extra-reserved-bytes', str(OPAQUE_EXTRA_BYTES)]
 
@@ -407,21 +416,38 @@ class DockerTaskFilesystem:
             result = json.loads(raw)
             require(result == {'closed':True,'token':self.token}, 'TaskFS helper close is unconfirmed')
             if closed_live_helper:
-                # serve releases its canonical registry lease after seeing the
-                # deleted folder. Do not SIGKILL it in that short interval.
+                if 'taskfs_helper.py' in self.value['helper_sources']:
+                    # Only a canonical close JSON ACK permits termination.
+                    # Stop the exact acknowledged CID, never a replacement name.
+                    cid=item.get('Id')
+                    require(isinstance(cid,str) and re.fullmatch(r'[a-f0-9]{64}',cid)
+                            and item.get('Name')=='/'+helper,'TaskFS helper CID is unconfirmed')
+                    current=inspect('container',cid)
+                    require(current is not None and current.get('Id')==cid and current.get('Name')=='/'+helper
+                            and current.get('Image')==self.value['helper_image']
+                            and current.get('State',{}).get('Running') is True,'TaskFS helper lifetime changed')
+                    labels_match(current.get('Config',{}).get('Labels'),self.labels)
+                    docker('container','stop','--time','5',cid,timeout=15)
+                # Legacy receipts retain their original natural-exit checks.
+                # The new wrapper waits for canonical lease release before exit.
                 deadline=time.monotonic()+5
                 while True:
                     stopped=inspect('container',helper)
                     require(stopped is not None and stopped.get('Image')==self.value['helper_image'],
                             'TaskFS owner vanished before lease release')
+                    if 'taskfs_helper.py' in self.value['helper_sources']:
+                        require(stopped.get('Id')==cid and stopped.get('Name')=='/'+helper,
+                                'TaskFS helper CID changed during stop')
                     labels_match(stopped.get('Config',{}).get('Labels'),self.labels)
                     if not stopped.get('State',{}).get('Running'):
-                        require(stopped.get('State',{}).get('ExitCode')==0,
+                        require(stopped.get('State',{}).get('ExitCode')==0
+                                and not stopped.get('State',{}).get('OOMKilled',False),
                                 'TaskFS owner lease release failed')
                         break
                     require(time.monotonic()<deadline,'TaskFS owner lease release remains active')
                     time.sleep(.05)
-            remove_container(helper,self.labels,self.value['helper_image'])
+            remove_container(helper,self.labels,self.value['helper_image'],
+                             cid if closed_live_helper and 'taskfs_helper.py' in self.value['helper_sources'] else None)
         self.receipt.unlink()
         directory = os.open(self.workspace,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try: os.fsync(directory)
@@ -460,7 +486,7 @@ def policy_fingerprint():
     """Identity changes with controller/engine code, fixed geometry or mappings."""
     root = Path(__file__).resolve().parent
     sources = {name: hashlib.sha256((root/name).read_bytes()).hexdigest()
-               for name in ('taskfs.py','taskfs_docker.py','workspace_registry.py')}
+               for name in ('taskfs.py','taskfs_docker.py','workspace_registry.py','taskfs_helper.py')}
     policy = {'version':1,'disk_bytes':DISK_BYTES,'disk_inodes':DISK_INODES,
               'extra_reserved_bytes':OPAQUE_EXTRA_BYTES,'work':'volume-subpath:work',
               'streams':'volume-subpath:streams','control':'private-anonymous-volume',

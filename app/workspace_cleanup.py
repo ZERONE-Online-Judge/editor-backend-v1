@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 from types import SimpleNamespace
+from uuid import uuid4
 
 from .config import get_settings
 from .workspace_registry import WorkspaceRegistry
@@ -46,11 +47,16 @@ def mark_docker_started(root):
     if value.get("docker_started"):
         return
     value["docker_started"] = True
-    temporary = path.with_suffix(".tmp")
-    descriptor = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "w") as output:
-        json.dump(value, output)
-    os.replace(temporary, path)
+    temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(descriptor, "w") as output:
+            json.dump(value, output)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _owned_containers_stopped(root):
