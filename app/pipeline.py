@@ -139,6 +139,17 @@ class Pipeline:
         with self.program_lock:
             if key in self.programs:
                 return self.programs[key]
+        if not solution and name==self.doc.get('checker'):
+            from .prepared_judging import program
+            try:
+                prepared=program(self,name)
+            except Exception:
+                self.sandbox.check_cancelled()
+                prepared=None
+            if prepared:
+                with self.program_lock:self.programs[key]=prepared
+                self.event('미리 컴파일된 검사기 사용')
+                return prepared
         sources = self.doc["solutions"] if solution else self.doc["files"]
         if name.startswith("std::"):
             standard = name.removeprefix("std::")

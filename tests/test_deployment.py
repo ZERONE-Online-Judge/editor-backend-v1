@@ -288,9 +288,9 @@ def test_online_schema_policy_requires_exact_reviewed_file(tmp_path):
 
 def test_sso_profile_schema_matches_deployment_review():
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert schema_plan(scripts, ["f1439c8e620a"]) == ("f1439c8e620a", "5c9242e74511", True)
-    assert schema_plan(scripts, ["79a2f3335120"]) == ("79a2f3335120", "5c9242e74511", True)
-    assert schema_plan(scripts, ["5c9242e74511"]) == ("5c9242e74511", "5c9242e74511", False)
+    assert schema_plan(scripts, ["f1439c8e620a"]) == ("f1439c8e620a", "6bd843c572e1", True)
+    assert schema_plan(scripts, ["79a2f3335120"]) == ("79a2f3335120", "6bd843c572e1", True)
+    assert schema_plan(scripts, ["5c9242e74511"]) == ("5c9242e74511", "6bd843c572e1", True)
 
 
 def test_schema_policy_rejects_uninitialized_or_branched_database():

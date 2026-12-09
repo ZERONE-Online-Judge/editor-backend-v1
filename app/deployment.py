@@ -13,6 +13,8 @@ from .db import engine
 # backward-compatible changes may be listed; destructive changes need a separate
 # maintenance deployment. Never downgrade a shared production database.
 ONLINE_MIGRATIONS: dict[str, str] = {
+    # New outbox table only. Existing API/worker rows and writes stay valid.
+    "6bd843c572e1": "815f07dd06bec2c681ebf5aabf63460a811b1f6e90081e030f59df09447eefb8",
     # Two nullable profile columns. Legacy API and worker writes stay valid.
     "79a2f3335120": "201e2821dbf056c5829733754f5393c68b31388adc3d27580576beabe4ac8405",
     # Nullable projection timestamp. Existing account rows stay valid.

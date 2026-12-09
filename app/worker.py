@@ -171,6 +171,10 @@ def main():
     from .folder_package_exports import coordinator_idle, run_coordinator
     export_thread = threading.Thread(target=run_coordinator, args=(stop_event, drain_event), daemon=True)
     export_thread.start()
+    from .prepared_judging import run as run_prepared
+    prepared_idle=threading.Event();prepared_idle.set()
+    prepared_thread=threading.Thread(target=run_prepared,args=(stop_event,drain_event,prepared_idle),daemon=True)
+    prepared_thread.start()
     try:
         with ThreadPoolExecutor(max_workers=get_settings().worker_concurrency) as pool:
             futures = set()
@@ -178,7 +182,7 @@ def main():
             workspace_ready = True
             while not stop_event.is_set():
                 futures = {f for f in futures if not f.done()}
-                if drain_event.is_set() and not futures and coordinator_idle.is_set() and mail_idle.is_set():
+                if drain_event.is_set() and not futures and coordinator_idle.is_set() and mail_idle.is_set() and prepared_idle.is_set():
                     DRAIN_MARKER.touch()
                 # A resume signal can interrupt the preceding touch. Never leave
                 # a stale drained marker on an active worker.
@@ -202,6 +206,7 @@ def main():
         stop_event.set()
         mail_thread.join(timeout=20)
         export_thread.join(timeout=5)
+        prepared_thread.join(timeout=5)
         READY_MARKER.unlink(missing_ok=True)
         DRAIN_MARKER.unlink(missing_ok=True)
 

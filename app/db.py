@@ -21,6 +21,17 @@ class Base(DeclarativeBase):
     pass
 
 
+class PreparedWarm(Base):
+    __tablename__ = 'prepared_checker_warm'
+    problem_id: Mapped[str] = mapped_column(ForeignKey('problems.id',ondelete='CASCADE'),primary_key=True)
+    document: Mapped[dict] = mapped_column(JSON)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(20),default='pending')
+    updated_at: Mapped[int] = mapped_column(Integer,default=now)
+    attempts: Mapped[int] = mapped_column(Integer,default=0)
+    result: Mapped[dict] = mapped_column(JSON,default=dict)
+
+
 class User(Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uid)

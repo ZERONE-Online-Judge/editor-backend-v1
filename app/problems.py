@@ -85,6 +85,8 @@ def create_problem(values: CreateProblem, user: User = Depends(current_user), db
     db.add(Access(problem_id=problem.id, user_id=user.id, role="OWNER"))
     place(db, user, problem.id, values.folder_id, permission="create_problems")
     db.add(Revision(problem_id=problem.id, number=0, author_id=user.id, message="문제 생성", document=copy.deepcopy(problem.document)))
+    from .prepared_judging import enqueue
+    enqueue(db,problem.id,problem.document)
     db.commit()
     return problem_json(db, problem, user)
 
@@ -121,6 +123,8 @@ def save_working(db, wc, doc, version):
         if wc.version != version:
             fail("workspace_changed", "다른 창에서 변경되었습니다. 최신 작업 사본을 불러오세요.", 409)
         return
+    from .prepared_judging import enqueue
+    enqueue(db,wc.problem_id,doc)
     result = db.execute(update(WorkingCopy).where(WorkingCopy.problem_id == wc.problem_id, WorkingCopy.user_id == wc.user_id, WorkingCopy.version == version).values(document=doc, version=version + 1, updated_at=now()))
     if not result.rowcount:
         db.rollback()
@@ -217,6 +221,8 @@ def commit(problem_id: str, values: Commit, user: User = Depends(current_user), 
         db.rollback()
         fail("revision_changed", "새 변경이 커밋되었습니다. 업데이트 후 다시 시도해 주세요.", 409)
     db.add(Revision(problem_id=problem_id, number=number, author_id=user.id, message=values.message, minor=values.minor, document=copy.deepcopy(doc)))
+    from .prepared_judging import enqueue
+    enqueue(db,problem_id,doc)
     db.commit()
     return {"committed": True, "revision": number, "version": values.version + 1}
 

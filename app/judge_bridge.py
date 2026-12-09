@@ -133,7 +133,13 @@ MAX_JUDGE_CONTENT_BYTES = 512 * 1024**2 - 4 * 1024**2
 
 def judge_files(pipeline, name):
     source = pipeline.doc["solutions"][name]
-    blobs = {source["sha256"]: blob_path(source["sha256"])}
+    blobs,resources = checker_files(pipeline.doc)
+    blobs[source['sha256']] = blob_path(source['sha256'])
+    return blobs,resources
+
+
+def checker_files(doc):
+    blobs = {}
     resources, resource_names = [], set()
     def resource(filename, path, role, language=None):
         with path.open("rb") as stream:
@@ -141,17 +147,17 @@ def judge_files(pipeline, name):
         blobs[sha] = path
         resources.append({"name": filename, "role": role, "sha256": sha, **({"source_language": canonical_language(language), "runtime_profile_id": runtime_profile_id(canonical_language(language))} if language else {})})
         resource_names.add(filename)
-    checker = pipeline.doc["checker"]
+    checker = doc["checker"]
     if checker.startswith("std::"):
         filename = checker.removeprefix("std::") + ".cpp"
         checker_name = "std-" + filename
-        while checker_name in pipeline.doc["files"]:
+        while checker_name in doc["files"]:
             checker_name = "_" + checker_name
         resource(checker_name, VENDOR / filename, "checker", "cpp17")
     else:
-        resource(checker, blob_path(pipeline.doc["files"][checker]["sha256"]), "checker", pipeline.doc["files"][checker]["language"])
+        resource(checker, blob_path(doc["files"][checker]["sha256"]), "checker", doc["files"][checker]["language"])
     resource("testlib.h", VENDOR / "testlib.h", "package-resource")
-    for filename, f in pipeline.doc["files"].items():
+    for filename, f in doc["files"].items():
         if (f["kind"] == "resource" or f["kind"] == "aux" and f.get("attach_to_build") is not False) and filename not in resource_names:
             resource(filename, blob_path(f["sha256"]), "package-resource")
     return blobs, resources
