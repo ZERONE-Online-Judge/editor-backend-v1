@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import logging
 from pathlib import Path
 import ssl
 import time
@@ -51,11 +52,7 @@ def warm(doc):
     return core_judge.request('POST','/prepared',payload={'id':'prepare-'+identity(assignment),'assignment':assignment})
 
 
-def run(stop,drain,idle):
-    if not core_judge.enabled():return
-    # A blue/green candidate must not seed or claim outbox work while paused.
-    while drain.is_set():
-        if stop.wait(.5):return
+def seed():
     from .db import Problem,WorkingCopy
     with SessionLocal()as db:
         for problem in db.scalars(select(Problem).where(Problem.deleted.is_(False)).execution_options(yield_per=50)):
@@ -63,30 +60,48 @@ def run(stop,drain,idle):
                 .order_by(WorkingCopy.updated_at.desc()).limit(1))
             enqueue(db,problem.id,latest.document if latest else problem.document)
         db.commit()
-    while not stop.wait(1):
-        if drain.is_set():continue
-        with SessionLocal()as db:
-            row=db.scalar(select(PreparedWarm).where(
-                ((PreparedWarm.state=='pending') & (PreparedWarm.updated_at<now()-5)) |
-                ((PreparedWarm.state=='building') & (PreparedWarm.updated_at<now()-180))).order_by(PreparedWarm.updated_at).limit(1).with_for_update(skip_locked=True))
-            if row is None:continue
-            pid,fingerprint,doc=row.problem_id,row.fingerprint,row.document
-            row.state='building';row.updated_at=now();row.attempts+=1
-            attempt=row.attempts;db.commit()
-        idle.clear()
+
+
+def dispatch_one():
+    with SessionLocal()as db:
+        row=db.scalar(select(PreparedWarm).where(
+            ((PreparedWarm.state=='pending') & (PreparedWarm.updated_at<now()-5)) |
+            ((PreparedWarm.state=='building') & (PreparedWarm.updated_at<now()-180))).order_by(PreparedWarm.updated_at).limit(1).with_for_update(skip_locked=True))
+        if row is None:return
+        pid,fingerprint,doc=row.problem_id,row.fingerprint,row.document
+        row.state='building';row.updated_at=now();row.attempts+=1
+        attempt=row.attempts;db.commit()
+    try:
+        result=warm(doc);state='ready'if result.get('enabled')else'pending'
+    except Exception as error:
+        result={'error':type(error).__name__};state='pending'if attempt<3 else'failed'
+    with SessionLocal()as db:
+        db.execute(update(PreparedWarm).where(PreparedWarm.problem_id==pid,PreparedWarm.fingerprint==fingerprint)
+            .values(state=state,result=result,updated_at=now()));db.commit()
+
+
+def run(stop,drain,idle):
+    if not core_judge.enabled():return
+    seeded=False
+    while not stop.is_set():
         try:
-            result=warm(doc);state='ready'if result.get('enabled')else'pending'
-        except Exception as error:
-            result={'error':type(error).__name__};state='pending'if attempt<3 else'failed'
+            if not drain.is_set():
+                idle.clear()
+                # Match the mail/coordinator handoff: drain may arrive between
+                # the initial check and clearing the idle receipt.
+                if not stop.is_set()and not drain.is_set():
+                    if not seeded:seed();seeded=True
+                    dispatch_one()
+        except Exception:
+            logging.getLogger(__name__).exception('Checker preparation deferred')
         finally:
             idle.set()
-        with SessionLocal()as db:
-            db.execute(update(PreparedWarm).where(PreparedWarm.problem_id==pid,PreparedWarm.fingerprint==fingerprint)
-                .values(state=state,result=result,updated_at=now()));db.commit()
+        stop.wait(1)
 
 
 def program(pipeline,name):
     if not core_judge.enabled():return None
+    if any(f.get('resource_policy')for f in pipeline.doc.get('files',{}).values()):return None
     from .judge_bridge import checker_files
     _,resources=checker_files(pipeline.doc)
     assignment={**assignment_profile('cpp17'),'package_files':[{**r,'original_filename':r['name']}for r in resources]}
@@ -116,7 +131,7 @@ def program(pipeline,name):
         from .runtime_policy import compilation_plan
         from .sandbox import Program
         from .judge_catalog import CATALOG_DIGEST
-        plan=compilation_plan(spec['language'],Path('.'),source_name=manifest['source_name'],output_name='checker',entrypoint=manifest['entrypoint'])
+        plan=compilation_plan(spec['language'],Path('.'),source_name=manifest['source_name'],output_name='checker',entrypoint=pipeline.doc.get('files',{}).get(name,{}).get('entry_class')or manifest['entrypoint'])
         return Program(name,spec['language'],artifacts,plan.run,plan.profile_id,CATALOG_DIGEST)
     finally:
         archive.unlink(missing_ok=True)

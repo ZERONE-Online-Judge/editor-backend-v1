@@ -45,3 +45,24 @@ def test_warm_and_snapshot_have_identical_checker_inputs(problem,tmp_path,monkey
     assert warmed['submission']['source_code']==''
     assert all(item['url'].startswith('artifact://')for item in warmed['package_files'])
     assert requests and any(method=='PUT'for method,_ in requests)
+
+
+def test_drain_receipt_covers_seeding_and_the_complete_warm_transaction(monkeypatch):
+    import threading
+    from app import core_judge,prepared_judging
+    monkeypatch.setattr(core_judge,'enabled',lambda:True)
+    stop,drain,idle,entered,release=[threading.Event()for _ in range(5)]
+    idle.set();seeded=[]
+    monkeypatch.setattr(prepared_judging,'seed',lambda:seeded.append(True))
+    def dispatch():
+        entered.set();assert release.wait(3)
+    monkeypatch.setattr(prepared_judging,'dispatch_one',dispatch)
+    drain.set()
+    thread=threading.Thread(target=prepared_judging.run,args=(stop,drain,idle));thread.start()
+    try:
+        assert not entered.wait(.05)and idle.is_set()and not seeded
+        drain.clear();assert entered.wait(2)
+        drain.set();assert not idle.is_set()
+    finally:
+        stop.set();release.set();thread.join(3)
+    assert idle.is_set()and not thread.is_alive()and seeded==[True]
