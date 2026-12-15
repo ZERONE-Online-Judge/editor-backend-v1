@@ -5,7 +5,8 @@ import tempfile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 from .file_limits import file_limit_message
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
+from typing import Literal
 from pydantic import Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -62,6 +63,18 @@ def list_problems(deleted: bool = False, q: str = "", user: User = Depends(curre
     if q:
         result = [p for p in result if q.lower() in " ".join([p["name"], p["slug"], p["owner"], *p["tags"]]).lower()]
     return result
+
+
+@router.get("/catalog")
+def catalog_problems(location: str = Query(default="all", pattern=r"^(all|root|[a-f0-9]{32})$"),
+                     scope: Literal["all", "mine", "shared"] = "all", deleted: bool = False,
+                     q: str = Query(default="", max_length=200),
+                     page: int = Query(default=1, ge=1, le=1000000),
+                     page_size: int = Query(default=20, ge=1, le=100),
+                     user: User = Depends(current_user), db: Session = Depends(session_dependency)):
+    from .problem_catalog import catalog
+    return catalog(db, user, problem_json, location=location, scope=scope, deleted=deleted,
+                   q=q.strip(), page=page, page_size=page_size)
 
 
 class CreateProblem(Strict):
