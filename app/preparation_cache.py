@@ -44,6 +44,9 @@ class PreparationCache:
         self.context = {"catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "runtime": runtime, "policy": policy_digest(),
                         "runtime_revision": get_settings().runtime_revision,
                         "testlib": content_hash((VENDOR / "testlib.h").read_bytes())}
+        transport = getattr(pipeline.sandbox, "agent_transport", None)
+        if getattr(transport, "tool_revision", None):
+            self.context["tool_revision"] = transport.tool_revision
         self.programs = {}
         self.stats = {"enabled": self.reuse,
                       "reused": dict.fromkeys(STAGES, 0), "executed": dict.fromkeys(STAGES, 0)}
@@ -60,7 +63,10 @@ class PreparationCache:
                     source = self.pipeline.doc["solutions" if solution else "files"].get(name)
                     if not source:
                         raise SandboxError(f"실행 소스를 찾을 수 없습니다: {name}")
-                resources = compile_resources(list(self.pipeline.doc["files"].values()), source["language"], solution)
+                from .resources import tool_files
+                doc = self.pipeline.doc
+                files = tool_files(doc) if not solution and name == doc.get("checker") else doc["files"]
+                resources = compile_resources(list(files.values()), source["language"], solution)
                 fields = ("name", "sha256", "language", "entry_class", "kind", "compile_with_solution", "resource_policy")
                 select = lambda value: {key: value[key] for key in fields if key in value}
                 self.programs[key] = {"source": select(source), "resources": [select(resource) for resource in resources]}

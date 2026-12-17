@@ -182,6 +182,14 @@ candidate_worker="worker-$worker_slot"
 if [[ $component == backend ]]; then
     export "EDITOR_${worker_slot^^}_WORKER_IMAGE=$EDITOR_API_IMAGE"
 fi
+# The isolated service is installed independently. A stopped or unhealthy
+# controller must not silently redirect tools to the shared judge pool.
+if docker container inspect zoj-editor-preparation-tools-1 >/dev/null 2>&1; then
+    [[ $(docker inspect --format '{{.State.Health.Status}}' zoj-editor-preparation-tools-1) == healthy ]] || {
+        echo 'Preparation service is not ready.' >&2; exit 1;
+    }
+    export EDITOR_PREPARATION_ENABLED=true
+fi
 "${compose[@]}" config --quiet
 "${compose[@]}" build "$api" "$front"
 if [[ $component == backend ]]; then

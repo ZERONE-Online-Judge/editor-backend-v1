@@ -92,7 +92,14 @@ def docker(*args, missing=False, timeout=20, helper_error=False):
     return result.stdout.strip()
 
 
+# Only the dedicated controller installs this read-only metadata adapter.
+# Replay retains the standalone CLI implementation.
+metadata_reader = None
+
+
 def inspect(kind, name):
+    if metadata_reader is not None:
+        return metadata_reader(kind, name)
     output = docker(kind, 'inspect', name, missing=True)
     if output is None:
         return None
@@ -359,7 +366,13 @@ class DockerTaskFilesystem:
         remove_container(self.value['actor'],self.labels)
         if self._volume() is not None:
             docker('volume','rm',self.value['volume'])
-            require(inspect('volume',self.value['volume']) is None, 'TaskFS volume reference remains')
+            # Docker can acknowledge removal before the last volume reference
+            # disappears. Check ownership on every retry before closing the loop.
+            if self._volume() is not None:
+                deadline = time.monotonic() + 3
+                while self._volume() is not None:
+                    require(time.monotonic() < deadline, 'TaskFS volume reference remains')
+                    time.sleep(.05)
         if self.value['helper'] is None:
             from .taskfs import TaskFilesystem
             folder = Path(self.control_root)/('task-'+self.token)

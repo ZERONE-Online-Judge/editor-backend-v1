@@ -1,4 +1,4 @@
-"""Online jobs use ZOJ agents exclusively, including compile and preparation."""
+"""Online jobs always use the server-managed transport. No replay fallback."""
 from .sandbox import Sandbox, SandboxError
 from .agent_transport import AgentTransport
 

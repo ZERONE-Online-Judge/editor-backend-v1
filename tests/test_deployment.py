@@ -39,6 +39,10 @@ import json,os,pathlib,re,sys
 root=pathlib.Path(os.environ['EDITOR_DEPLOY_ROOT']); args=sys.argv[1:]
 statepath=root/'state.json'; state=json.loads(statepath.read_text())
 with (root/'commands.jsonl').open('a') as f: f.write(json.dumps({'args':args,'api_image':os.getenv('EDITOR_API_IMAGE'),'frontend_image':os.getenv('EDITOR_FRONTEND_IMAGE')})+'\n')
+if args[:2] == ['container','inspect'] and args[-1]=='zoj-editor-preparation-tools-1':
+ sys.exit(0 if os.getenv('PREPARATION_HEALTH') else 1)
+if args[0]=='inspect' and args[-1]=='zoj-editor-preparation-tools-1':
+ print(os.getenv('PREPARATION_HEALTH',''));sys.exit(0)
 if args[0]!='compose': sys.exit(0)
 commands={'config','build','run','up','exec','kill','stop','start','restart','ps'}
 i=next(i for i,a in enumerate(args) if a in commands); command=args[i]; rest=args[i+1:]
@@ -352,3 +356,10 @@ def test_malformed_blue_green_metadata_fails_closed(deployment):
     assert result.returncode != 0
     assert 'Incomplete' in result.stderr
     assert not (deployment.root/'commands.jsonl').exists()
+
+
+def test_unhealthy_preparation_controller_stops_before_switch(deployment):
+    result = deployment.run(PREPARATION_HEALTH="unhealthy")
+    assert result.returncode != 0 and "Preparation service is not ready" in result.stderr
+    assert (deployment.root/"config/traffic/active.conf").read_text() == deployment.traffic
+    assert not commands_of(deployment, "kill")

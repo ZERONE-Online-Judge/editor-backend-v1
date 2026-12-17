@@ -20,7 +20,7 @@ def test_saved_checker_identity_ignores_solutions_but_tracks_resources(problem,t
         changed=copy.deepcopy(doc);changed['solutions']['main.cpp']['sha256']='a'*64
         enqueue(db,problem,changed);db.commit()
         assert db.get(PreparedWarm,problem).state=='ready'
-        changed=copy.deepcopy(doc);changed['checker']='std::lcmp'
+        changed=copy.deepcopy(doc);changed['checker']='std::rcmp4'
         enqueue(db,problem,changed);db.commit();db.expire_all()
         assert db.get(PreparedWarm,problem).state=='pending'
         assert db.get(PreparedWarm,problem).fingerprint!=first

@@ -1,0 +1,44 @@
+# Only this dedicated controller receives the host engine socket. It never
+# shares Editor database credentials, application storage or a network.
+name: zoj-editor-preparation
+services:
+  tools:
+    image: ${PREPARATION_IMAGE:?Use the tested Editor image}
+    user: "0:1000"
+    command: [python, -B, -m, app.preparation_worker]
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    group_add: ["${DOCKER_GID:?Specify the socket group}"]
+    stop_grace_period: 8m
+    pids_limit: 192
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: 2
+    environment:
+      EDITOR_EXECUTION_TRANSPORT: local
+      EDITOR_AUTH_MODE: local
+      EDITOR_WORK_DIR: /state/work
+      EDITOR_DATA_DIR: /tmp
+      EDITOR_RUNNER_IMAGE: ${PREPARATION_RUNNER:?Pin the runtime}
+      EDITOR_RENDER_IMAGE: ${PREPARATION_RENDERER:?Pin the renderer}
+      EDITOR_TASKFS_HELPER_IMAGE: ${PREPARATION_HELPER:?Pin the trusted helper}
+      EDITOR_PREPARATION_SLOTS: ${PREPARATION_SLOTS:-4}
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /usr/bin/docker:/usr/bin/docker:ro
+      - rpc:/run/zoj-preparation
+      - state:/state
+    healthcheck:
+      test: [CMD, python, -B, -c, "from app.preparation_rpc import request; request(lambda: None)"]
+      interval: 15s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
+volumes:
+  rpc:
+    name: zoj-editor-preparation-rpc
+  state: {}

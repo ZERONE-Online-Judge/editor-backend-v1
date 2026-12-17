@@ -6,6 +6,7 @@ import re
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import select, update, func, or_
 from sqlalchemy.orm import Session, load_only
 from .config import get_settings
@@ -70,7 +71,8 @@ class JobOptions(Strict):
     auto_apply: bool = False
     check_only: bool | None = None
     force_prepare: bool = False
-    execution_backend: Literal["editor", "zoj"] | None = None
+    # Legacy clients sent a constant. Never derive placement from the request.
+    execution_backend: SkipJsonSchema[Literal["editor", "zoj"] | None] = None
     testset: str = "tests"
     testsets: list[Annotated[str, Field(strict=True, min_length=1, max_length=100)]] | None = Field(default=None, min_length=1, max_length=20)
     all_testsets: bool = False
@@ -117,6 +119,26 @@ class JobRequest(Strict):
     reuse: bool = True
 
 
+def public_execution(result):
+    # Keep the stored evidence intact. User-defined names in the test matrix,
+    # test sets and score maps are not metadata keys.
+    def visible(row):
+        return {k: v for k, v in row.items() if k not in {
+            "node_name", "node", "execution_revision", "agent_version", "runtime_revision",
+        }}
+
+    public = {k: v for k, v in result.items() if k not in {"preparation_runtime", "replay_environment"}}
+    if (public.get("runtime") or {}).get("backend") != "archive":
+        public.pop("runtime", None)
+    for field in ("execution_runs", "events", "judge_runs", "stress_judge_runs", "interactive_reference_runs"):
+        if field in public:
+            public[field] = [visible(row) for row in public[field]]
+    if "solutions" in public:
+        public["solutions"] = [{**solution, "judge_runs": [visible(run) for run in solution["judge_runs"]]}
+                               if "judge_runs" in solution else solution for solution in public["solutions"]]
+    return public
+
+
 def job_json(job, include_result=True, application=None, requester=None, discarded=None, legacy_document=None):
     from .job_outcomes import needs_expectation_snapshot, summarize
     result = readable_result(job.result)
@@ -130,12 +152,22 @@ def job_json(job, include_result=True, application=None, requester=None, discard
         from .stress import minimum_cover
         result = {**result, "coverage": minimum_cover(result["counterexamples"])}
     outcome = summarize(job, result)
+    # Keep node identities and dispatch metadata in operational logs only.
+    options = job.options
+    if get_settings().preparation_enabled:
+        options = {k: v for k, v in options.items() if k not in {
+            "execution_backend", "execution_transport", "execution_revision", "runtime_revision",
+            "judge_revision", "reference_revision", "tool_batch_protocol",
+            "tool_batch_max_wire_bytes", "tool_batch_max_result_bytes",
+        }}
+        if include_result:
+            result = public_execution(result)
     if not include_result:
         result = {"summary": result.get("summary", ""), "progress": result.get("progress", 0)}
     return {"id": job.id, "problem_id": job.problem_id, "kind": job.kind, "category": job_category(job), "status": job.status,
             "outcome": outcome,
             "document_hash": job.document_hash, "workspace_version": job.workspace_version,
-            "revision": job.revision, "options": job.options, "created_at": job.created_at, "requested_by": job.user_id,
+            "revision": job.revision, "options": options, "created_at": job.created_at, "requested_by": job.user_id,
             "requester": actor_json(requester),
             "discarded_at": discarded.discarded_at if discarded else None,
             "started_at": job.started_at, "finished_at": job.finished_at,
@@ -344,7 +376,7 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
             fail("invalid_stress_minimize", "자동 축소는 비인터랙티브 입력에서 사용할 수 있습니다.")
         options["stress_configuration"] = stress_configuration(doc, options)
     if options["execution_backend"] == "editor":
-        fail("judge_backend_required", "모든 생성·채점·검증 작업은 ZOJ 에이전트에서만 실행할 수 있습니다.")
+        fail("judge_backend_required", "실행 환경은 작업 종류에 따라 자동으로 결정됩니다.")
     if values.kind == "package":
         if values.reuse:
             cached = reusable_package_response(db, user, problem_id, revision, doc, options)
@@ -395,7 +427,10 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
             "catalog_id":CATALOG_ID, "catalog_digest":CATALOG_DIGEST,
             "effective_limits":{language:effective_limits(doc["info"]["time_limit_ms"],doc["info"]["memory_limit_mb"],language,doc.get("language_resource_limits",{}).get(language)) for language in ACTIVE_LANGUAGES}}
     options["execution_transport"] = "archive" if archive_only else "agent"
-    if options["execution_transport"] == "agent":
+    if not archive_only and get_settings().preparation_enabled and not uses_reference:
+        # Preparation-only jobs need no shared node for admission.
+        options["execution_revision"] = CATALOG_DIGEST
+    elif options["execution_transport"] == "agent":
         from .judge_bridge import capabilities
         execution = (capabilities_snapshot if capabilities_snapshot is not None else capabilities(user)).get("execution", {})
         if execution.get("protocol") != "editor-execute-v1" or execution.get("online_nodes", 0) < 1:

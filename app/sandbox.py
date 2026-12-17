@@ -158,7 +158,7 @@ class Sandbox:
     def execute(self, *args, **kwargs):
         role = kwargs.get("tool_kind")
         weighted = (self.agent_transport is not None and role in TOOL_KINDS
-                    and self.agent_transport.context.get("tool_batch_protocol") == BATCH_PROTOCOL)
+                    and (self.settings.preparation_enabled or self.agent_transport.context.get("tool_batch_protocol") == BATCH_PROTOCOL))
         concurrency = (self.settings.nonjudging_concurrency if weighted and role != "compile"
                        else self.settings.execution_concurrency)
         with execution_budget(concurrency, self.check_cancelled):
@@ -196,7 +196,6 @@ class Sandbox:
         config_file = folder / ".editor-job.json"
         config_file.write_text(json.dumps(config))
         config_file.chmod(0o600)
-        name = "editor-run-" + uid()
         files = {}
         total = 0
         for path in folder.rglob("*"):
@@ -210,6 +209,16 @@ class Sandbox:
         if self.agent_transport:
             result = self.agent_transport.execute(config, files, "renderer" if image == self.settings.render_image else "runtime", **({"tool_kind": tool_kind} if tool_kind else {}))
             return self.restore_result(folder, validate_result(result, config), compile_language)
+        result = self.run_container(config, files, image, total)
+        return self.restore_result(folder, result, compile_language)
+
+    def run_container(self, config, files, image, total):
+        """Trusted isolated worker or offline replay only."""
+        if self.agent_transport is not None:
+            raise SandboxError("실행 환경을 확인할 수 없습니다.")
+        name = "editor-run-" + uid()
+        compile_language = config["compile_language"]
+        output_bytes, memory_mb = config["output_bytes"], config["memory_mb"]
         payload = json.dumps({"config": config, "files": files, **bundle_profile("editor-"+("renderer" if image == self.settings.render_image else "runtime")+"-v2")}).encode()
         # JSON/base64 belongs to the trusted supervisor, not the user process.
         overhead_mb = 256 + (total * 4 + output_bytes * 3) // 1024**2
@@ -246,7 +255,7 @@ class Sandbox:
                     result = {"status": "memory-limit", "cpu_ms": None, "wall_ms": None, "memory_kb": None, "exit_code": 137, "stderr": "컨테이너 OOM으로 자원 계측을 완료하지 못했습니다.", "metrics_available": False}
                 else:
                     raise SandboxError("격리 실행 환경 오류: " + stderr[:4096].decode("utf-8", "replace"))
-            return self.restore_result(folder, validate_result(result, config), compile_language)
+            return validate_result(result, config)
         except subprocess.TimeoutExpired:
             raise SandboxError("격리 감독 프로세스 응답 시간이 초과되었습니다.")
         finally:
@@ -342,7 +351,7 @@ class Sandbox:
             argv.extend(units)
         if argv:
             result = self.execute(folder, argv, cpu_ms=120000, memory_mb=2048, output_bytes=64*1024*1024,
-                                  wall_seconds=180, compile_language=language, tool_kind="compile",
+                                  wall_seconds=180, compile_language=language, tool_kind=None if is_solution else "compile",
                                   environment=execution_environment(language, "/work/run"),
                                   language_profile_id=plan.profile_id)
         else:

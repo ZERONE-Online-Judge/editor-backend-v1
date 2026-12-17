@@ -1,4 +1,6 @@
-"""Debounced shared checker builds; Editor workers never compile them locally."""
+"""Legacy shared checker warmup. Dedicated workers build lazily on demand."""
+from .config import get_settings
+from .resources import tool_files
 import copy
 import hashlib
 import json
@@ -16,15 +18,32 @@ from .judge_catalog import assignment_profile
 from .prepared_protocol import checker_spec,identity,MAX_CHECKER_BYTES,extract_checker
 
 
+def has_checker(doc):
+    checker = doc.get("checker")
+    if not checker:
+        return False
+    if checker.startswith("std::"):
+        from .sandbox import VENDOR
+        standard = checker[5:]
+        return bool(standard and standard.isidentifier() and (VENDOR / (standard + ".cpp")).is_file())
+    return bool(doc.get("files", {}).get(checker, {}).get("sha256"))
+
+
 def signature(doc):
-    files={name:f for name,f in doc.get('files',{}).items() if name==doc.get('checker') or f.get('kind') in {'resource','aux'}}
+    files = {name: f for name, f in tool_files(doc).items() if name == doc.get("checker")
+             or f.get("kind") == "resource" or (f.get("kind") == "aux" and f.get("attach_to_build") is not False)}
     return hashlib.sha256(json.dumps([doc.get('checker'),files],sort_keys=True).encode()).hexdigest()
 
 
 def enqueue(db,problem_id,doc):
-    if not core_judge.enabled():return
-    fingerprint=signature(doc)
+    if get_settings().preparation_enabled or not core_judge.enabled():
+        return
     row=db.get(PreparedWarm,problem_id)
+    if not has_checker(doc):
+        if row is not None:
+            db.delete(row)
+        return
+    fingerprint=signature(doc)
     if row and row.fingerprint==fingerprint:return
     if row is None:
         row=PreparedWarm(problem_id=problem_id);db.add(row)
@@ -69,19 +88,31 @@ def dispatch_one():
             ((PreparedWarm.state=='building') & (PreparedWarm.updated_at<now()-180))).order_by(PreparedWarm.updated_at).limit(1).with_for_update(skip_locked=True))
         if row is None:return
         pid,fingerprint,doc=row.problem_id,row.fingerprint,row.document
+        if not has_checker(doc):
+            db.delete(row)
+            db.commit()
+            return
+        previous = row.result or {}
         row.state='building';row.updated_at=now();row.attempts+=1
         attempt=row.attempts;db.commit()
     try:
-        result=warm(doc);state='ready'if result.get('enabled')else'pending'
+        key = previous.get("checker_key")
+        if key and previous.get("checker_state") == "pending":
+            response = core_judge.request("GET", "/checkers/" + key)
+            result = {**previous, "checker_state": response.get("state")}
+        else:
+            result = warm(doc)
+        state = {"ready": "ready", "pending": "pending"}.get(result.get("checker_state"), "failed")
     except Exception as error:
         result={'error':type(error).__name__};state='pending'if attempt<3 else'failed'
     with SessionLocal()as db:
-        db.execute(update(PreparedWarm).where(PreparedWarm.problem_id==pid,PreparedWarm.fingerprint==fingerprint)
+        db.execute(update(PreparedWarm).where(PreparedWarm.problem_id==pid,PreparedWarm.fingerprint==fingerprint,
+            PreparedWarm.state=='building',PreparedWarm.attempts==attempt)
             .values(state=state,result=result,updated_at=now()));db.commit()
 
 
 def run(stop,drain,idle):
-    if not core_judge.enabled():return
+    if get_settings().preparation_enabled or not core_judge.enabled():return
     seeded=False
     while not stop.is_set():
         try:
@@ -100,7 +131,7 @@ def run(stop,drain,idle):
 
 
 def program(pipeline,name):
-    if not core_judge.enabled():return None
+    if get_settings().preparation_enabled or not core_judge.enabled():return None
     if any(f.get('resource_policy')for f in pipeline.doc.get('files',{}).values()):return None
     from .judge_bridge import checker_files
     _,resources=checker_files(pipeline.doc)
@@ -110,7 +141,6 @@ def program(pipeline,name):
     key=identity(spec)
     status=core_judge.request('GET','/checkers/'+key)
     if status.get('state')!='ready':return None
-    from .config import get_settings
     settings=get_settings()
     folder=pipeline.sandbox.new_folder();archive=folder/'checker.zip'
     url=settings.core_judge_api_url.rstrip('/')+'/judge/v1/editor/checkers/'+key+'/artifact'

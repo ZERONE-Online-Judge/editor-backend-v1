@@ -485,3 +485,20 @@ def test_old_helper_image_is_not_used_for_new_work_but_old_receipt_can_be_recove
     recovered.close()
     assert not recovered.receipt.exists()
     assert not any(isinstance(e, tuple) and e[:2] == ('container', 'stop') for e in events)
+
+
+def test_wait_for_confirmed_volume_release_before_detach(direct, monkeypatch):
+    manager, objects, events = direct
+    manager.open()
+    volume = manager.value['volume']
+    record = objects['volume', volume]
+    check = client.inspect
+    delayed = [record, record]
+    def inspect(kind, name):
+        if kind == 'volume' and name == volume and (kind, name) not in objects and delayed:
+            assert 'arena-close' not in events
+            return delayed.pop()
+        return check(kind, name)
+    monkeypatch.setattr(client, 'inspect', inspect)
+    manager.close()
+    assert not delayed and 'arena-close' in events

@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     render_image: str = "zoj-editor-renderer:catalog-" + CATALOG_DIGEST[:24]
     taskfs_helper_image: str = "zoj-editor-taskfs:v1"
     execution_transport: Literal["local", "agent"] | None = None
+    preparation_enabled: bool = False
+    preparation_slots: int = Field(default=4, ge=1, le=8)
     worker_concurrency: int = Field(default=2, ge=1, le=32)
     test_parallelism: int = Field(default=4, ge=1, le=16)
     execution_concurrency: int = Field(default=4, ge=1, le=16)

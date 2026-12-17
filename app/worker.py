@@ -159,6 +159,9 @@ def main():
         drain_event.clear()
         DRAIN_MARKER.unlink(missing_ok=True)
     signal.signal(signal.SIGUSR2, resume)
+    if get_settings().preparation_enabled:
+        from .preparation_rpc import request
+        request(lambda: None)
     # A candidate worker can prove connectivity without performing cleanup or
     # claiming durable work before its deployment becomes active.
     with engine.connect() as connection:

@@ -178,7 +178,8 @@ def checker_files(doc):
     else:
         resource(checker, blob_path(doc["files"][checker]["sha256"]), "checker", doc["files"][checker]["language"])
     resource("testlib.h", VENDOR / "testlib.h", "package-resource")
-    for filename, f in doc["files"].items():
+    from .resources import tool_files
+    for filename, f in tool_files(doc).items():
         if (f["kind"] == "resource" or f["kind"] == "aux" and f.get("attach_to_build") is not False) and filename not in resource_names:
             resource(filename, blob_path(f["sha256"]), "package-resource")
     return blobs, resources

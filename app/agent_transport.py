@@ -21,6 +21,11 @@ class AgentTransport:
         self.user = SimpleNamespace(email=context["email"])
         self.records_lock = threading.Lock()
         self.records = []
+        self.tool_revision = None
+        from .config import get_settings
+        if get_settings().preparation_enabled:
+            from .preparation_rpc import request
+            self.tool_revision = request(sandbox.check_cancelled)
         self.on_result = lambda record: None
         self.coalescer = ToolCoalescer(self._execute_tools, sandbox.check_cancelled)
 
@@ -28,6 +33,12 @@ class AgentTransport:
         value = {"format": FORMAT, "operation_id": uuid4().hex, "job_kind": self.context["job_kind"],
                  "runtime": runtime, "config": config, "files": files,
                  **bundle_profile("editor-renderer-v2" if runtime == "renderer" else "editor-runtime-v2")}
+        if self.tool_revision and tool_kind in TOOL_KINDS:
+            from .preparation_rpc import request
+            result = request(self.sandbox.check_cancelled, tool_kind, value, self.tool_revision)
+            self._record({"id": value["operation_id"], "execution_revision": self.tool_revision},
+                         result, runtime, tool_kind=tool_kind)
+            return result
         if (tool_kind in TOOL_KINDS and self.context.get("tool_batch_protocol") == BATCH_PROTOCOL
                 and core_judge.enabled()):
             return self.coalescer.submit({"tool_kind": tool_kind, "payload": value})

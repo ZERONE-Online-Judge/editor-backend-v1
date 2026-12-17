@@ -38,7 +38,7 @@ class Pipeline:
                        **{key: job.options[key] for key in ("tool_batch_protocol", "tool_batch_max_wire_bytes", "tool_batch_max_result_bytes") if key in job.options}}
         self.parallelism = min(get_settings().test_parallelism, get_settings().execution_concurrency)
         self.preparation_parallelism = (get_settings().nonjudging_concurrency if
-            job.options.get("tool_batch_protocol") == "editor-tool-batch-v1" or
+            get_settings().preparation_enabled or job.options.get("tool_batch_protocol") == "editor-tool-batch-v1" or
             job.options.get("reference_batch_protocol") == "editor-reference-batch-v1" else self.parallelism)
         self.program_lock = threading.RLock()
         self.program_locks = {}
@@ -64,7 +64,9 @@ class Pipeline:
                 with self.result_lock:
                     self.result["execution_runs"].append(record)
                     self.result["execution_runs"] = self.result["execution_runs"][-2000:]
-                    self.publish(copy.deepcopy(self.result))
+                    if time.monotonic() - self.last_publish >= 1:
+                        self.publish(copy.deepcopy(self.result))
+                        self.last_publish = time.monotonic()
             self.sandbox.agent_transport.on_result = record_execution
         self.remote_judging = job.options.get("execution_backend") == "zoj" and job.kind in {"verify", "package", "stress"}
         self.native_reference = job.options.get("reference_output_protocol") == "editor-reference-output-v1"
@@ -161,7 +163,9 @@ class Pipeline:
                 raise SandboxError(f"실행 소스를 찾을 수 없습니다: {name}")
             source = sources[name]
         self.event(f"컴파일 · {source['name']}")
-        program = self.sandbox.compile(source, list(self.doc["files"].values()), is_solution=solution)
+        from .resources import tool_files
+        files = tool_files(self.doc) if not solution and name == self.doc.get("checker") else self.doc["files"]
+        program = self.sandbox.compile(source, list(files.values()), is_solution=solution)
         with self.program_lock:
             self.programs[key] = program
         return program
@@ -213,6 +217,10 @@ class Pipeline:
         return verdict, result
 
     def run_solution(self, name, input_bytes, answer=None, preparation=False):
+        if (getattr(getattr(self, "job", None), "kind", None) == "stress"
+                and getattr(self.sandbox, "agent_transport", None)
+                and (not self.remote_judging or (preparation and not self.native_reference))):
+            raise SandboxError("스트레스 테스트의 채점 환경이 준비되지 않았습니다.")
         if preparation and self.native_reference:
             if self.doc["info"]["interactive"]:
                 # The actor owns the hidden reference. Never pipe it to the solution.
