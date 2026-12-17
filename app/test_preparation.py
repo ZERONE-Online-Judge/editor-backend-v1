@@ -88,7 +88,8 @@ def prepare_test(p, test, set_name, mode, frozen, main):
                          "reference_revision": p.job.options.get("reference_revision"),
                          "language_resource_limits": p.doc.get("language_resource_limits", {})}
     if info["interactive"]:
-        main_dependencies.update(interactor=program(p.doc["interactor"]), answer=test["answer_sha"])
+        main_dependencies.update(interactor=program(p.doc["interactor"]), answer=test["answer_sha"],
+                                 transcript_checker=program(p.doc["checker"]), protocol="zoj-judge-interactive-v1")
     if frozen:
         answer = read_blob(test["answer_sha"])
         stages["answer"] = "stored"
@@ -119,7 +120,13 @@ def prepare_test(p, test, set_name, mode, frozen, main):
                 raise AssessmentFailure(f"checker가 Main 출력을 거부했습니다.\n{checked['stderr']}", 'preparation', 'reference_rejected')
             raise SandboxError(f"Checker 실행 오류로 Main 출력을 확인하지 못했습니다.\n{checked['stderr']}")
         return {"accepted": True}
-    step("checker", checker_dependencies, check_answer)
+    if info["interactive"] and getattr(p, "native_reference", False):
+        # The paired agent checks the transcript, not the private reference
+        # against itself. Frozen snapshots are checked during verification.
+        stages["checker"] = "stored" if frozen else stages.get("answer", "executed")
+        completed("checker")
+    else:
+        step("checker", checker_dependencies, check_answer)
     row = {**test, "input_sha": stored_input_sha if frozen else None, "answer_sha": stored_answer_sha if frozen else None,
            "validator": "VALID", "main_cpu_ms": result["cpu_ms"], "main_memory_kb": result["memory_kb"], "main_wall_ms": result["wall_ms"],
            "preparation": stages}

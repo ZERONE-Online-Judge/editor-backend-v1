@@ -42,10 +42,10 @@ def statement_html(doc, language, assets_prefix="../../assets", *, embed_images=
     title = html.escape(statement["name"] or doc["info"]["name"])
     sections = [("문제", "legend"), ("입력", "input"), ("출력", "output"), ("부분 점수", "scoring"), ("인터랙션", "interaction"), ("노트", "notes"), ("해설", "tutorial")]
     body = "".join(f"<section><h2>{label}</h2><div class='copy'>{html_section(statement[key], doc['files'], embed=embed_images)}</div></section>" for label, key in sections if statement[key])
-    from .statement_samples import display
+    from .statement_samples import display, public_sample
     for testset in doc["testsets"].values():
         for test in ordered_tests(testset):
-            if test["sample"]:
+            if public_sample(doc, test):
                 body += "<section><h2>예제 입력</h2><pre>" + html.escape(display(test, "input")) + "</pre><h2>예제 출력</h2><pre>" + html.escape(display(test, "output")) + "</pre></section>"
                 if test.get("description"):
                     body += "<div class='copy'>" + html_section(test["description"], doc["files"], embed=embed_images) + "</div>"
@@ -103,7 +103,7 @@ def descriptor(job, testsets):
     assets = ET.SubElement(root, "assets")
     for role in ["checker", "validator", "interactor"]:
         name = doc[role]
-        if not name:
+        if not name or (role == "interactor" and not doc["info"].get("interactive")):
             continue
         is_standard = name.startswith("std::")
         file_name = "std-" + name.removeprefix("std::") + ".cpp" if is_standard else name

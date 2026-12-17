@@ -4,7 +4,7 @@ from pathlib import Path
 from .config import get_settings
 from .sandbox import SandboxError, safe_output
 from .storage import read_blob
-from .statement_samples import display
+from .statement_samples import display, public_sample
 from .domain import ordered_tests
 
 
@@ -33,7 +33,7 @@ def statement_tex(doc, language, *, image_files=None, strict_images=True):
             result += [r"\section*{" + label + "}", tex_section(text, doc["files"], image_files, strict=strict_images)]
     for testset in doc["testsets"].values():
         for test in ordered_tests(testset):
-            if test["sample"] and (test.get("input_sha") or test.get("statement_input") is not None) and (test.get("answer_sha") or test.get("statement_output") is not None):
+            if public_sample(doc, test) and (test.get("input_sha") or test.get("statement_input") is not None) and (test.get("answer_sha") or test.get("statement_output") is not None):
                 result += [r"\subsection*{예제 입력}", r"\begin{verbatim}", display(test, "input").replace(r"\end{verbatim}", "[verbatim-end]"), r"\end{verbatim}", r"\subsection*{예제 출력}", r"\begin{verbatim}", display(test, "output").replace(r"\end{verbatim}", "[verbatim-end]"), r"\end{verbatim}"]
                 if test.get("description"):
                     result += [tex_section(test["description"], doc["files"], image_files, strict=strict_images)]

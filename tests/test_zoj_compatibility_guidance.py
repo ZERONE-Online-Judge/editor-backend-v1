@@ -74,8 +74,8 @@ def test_unrelated_issues_keep_their_content_and_empty_cause_arrays():
     assert error["unsupported_extra_validators"] == []
     assert error["unsupported_solution_files"] == []
     assert error["issues"] == [
+        "검사기·입력 검증기와 구분되는 Interactor 소스 파일을 지정하세요.",
         "ZOJ에서 사용할 checker를 선택하세요.",
-        "ZOJ는 현재 표준 입출력의 비대화형 문제를 지원합니다.",
     ]
     assert error["message"] == " ".join(error["issues"])
 

@@ -214,6 +214,12 @@ class Pipeline:
 
     def run_solution(self, name, input_bytes, answer=None, preparation=False):
         if preparation and self.native_reference:
+            if self.doc["info"]["interactive"]:
+                # The actor owns the hidden reference. Never pipe it to the solution.
+                from .stress_judging import run
+                proxy = copy.copy(self)
+                proxy.verification = None
+                return run(proxy, name, input_bytes, answer or b"", preparation=True)
             from .reference_generation import run
             return run(self, name, input_bytes)
         if self.remote_judging and self.job.kind == "stress" and not preparation:

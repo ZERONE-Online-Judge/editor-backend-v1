@@ -286,6 +286,7 @@ def test_native_stress_reference_answer_is_canonical_but_actual_output_stays_raw
         owner_id = db.get(Problem, problem).owner_id
     actual = store(problem, b"42\r\n")
     pipeline = SimpleNamespace(
+        doc={"info":{"interactive": False}},
         job=SimpleNamespace(user_id=owner_id, options={"testset": "tests"}),
         event=lambda *args: None,
         run_solution=lambda *args, **kwargs: ("AC", {"output": b"42\r\n"}),

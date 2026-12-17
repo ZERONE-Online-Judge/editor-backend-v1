@@ -74,11 +74,23 @@ def environment(user: User = Depends(current_user), db: Session = Depends(sessio
     return result
 
 
+def interactor_issues(doc):
+    if not doc["info"].get("interactive"):
+        return []
+    name = doc.get("interactor")
+    actor = doc["files"].get(name)
+    if not actor or actor.get("kind") != "source" or name in {doc["checker"], doc.get("validator"), "testlib.h"}:
+        return ["검사기·입력 검증기와 구분되는 Interactor 소스 파일을 지정하세요."]
+    if actor.get("language") not in LANGUAGES:
+        return ["Interactor의 실행 언어를 지원하는 버전으로 설정하세요."]
+    return []
+
+
 def compatible(doc, options, kind):
     info = doc["info"]
-    issues = []
-    if info["interactive"] or info["input_file"] != "stdin" or info["output_file"] != "stdout":
-        issues.append("현재 ZOJ 채점기는 표준 입출력의 비대화형 문제를 지원합니다.")
+    issues = interactor_issues(doc)
+    if info["input_file"] != "stdin" or info["output_file"] != "stdout":
+        issues.append("파일 입출력 대신 표준 입출력을 선택하세요.")
     if info.get("checker_percent"):
         issues.append("Checker 백분율 점수는 ZOJ 실제 채점에서 지원하지 않습니다. 테스트·그룹의 고정 배점을 사용하세요.")
     if not 100 <= info["time_limit_ms"] <= 15000 or not 4 <= info["memory_limit_mb"] <= 1024:
@@ -134,6 +146,15 @@ MAX_JUDGE_CONTENT_BYTES = 512 * 1024**2 - 4 * 1024**2
 def judge_files(pipeline, name):
     source = pipeline.doc["solutions"][name]
     blobs,resources = checker_files(pipeline.doc)
+    if pipeline.doc["info"].get("interactive"):
+        if getattr(pipeline, "reference_output", False) or interactor_issues(pipeline.doc):
+            raise SandboxError("인터랙티브 채점에 필요한 Interactor를 확인하세요.")
+        actor_name = pipeline.doc["interactor"]
+        actor = pipeline.doc["files"][actor_name]
+        language = canonical_language(actor["language"])
+        blobs[actor["sha256"]] = blob_path(actor["sha256"])
+        resources.append({"name": actor_name, "role": "interactor", "sha256": actor["sha256"],
+                          "source_language": language, "runtime_profile_id": runtime_profile_id(language)})
     blobs[source['sha256']] = blob_path(source['sha256'])
     return blobs,resources
 

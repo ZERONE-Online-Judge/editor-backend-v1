@@ -64,7 +64,7 @@ def save(problem,content):
 
 
 def test_pipeline_main_generation_cannot_use_preparation_runner(monkeypatch):
-    p=SimpleNamespace(native_reference=True)
+    p=SimpleNamespace(native_reference=True, doc={"info":{"interactive":False}})
     monkeypatch.setattr(reference,'run',lambda *args: ('AC',{'native':True}))
     assert Pipeline.run_solution(p,'main.py',b'1',preparation=True)==('AC',{'native':True})
 

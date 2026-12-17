@@ -364,11 +364,14 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
             fail("not_ready", "정답을 생성할 Main 풀이를 지정하세요.")
         compatible(doc, {**options, "solutions": [main]}, "prepare")
         caps = capabilities_snapshot if capabilities_snapshot is not None else capabilities(user)
+        if doc["info"]["interactive"] and (caps.get("interactive_protocol") != "zoj-judge-interactive-v1"
+                                           or not caps.get("interactive_online_nodes")):
+            fail("interactive_agents_unavailable", "인터랙티브 채점이 가능한 에이전트가 연결되지 않았습니다.", 503)
         if caps.get("reference_output_protocol") != PROTOCOL or caps.get("reference_output_online_nodes", 0) < 1:
             fail("reference_agents_unavailable", "정답 생성용 ZOJ 채점 에이전트가 준비되지 않았습니다. 잠시 후 다시 요청하세요.", 503)
         options.update(reference_output_protocol=PROTOCOL, reference_revision=caps["runtime_revision"])
         from . import core_judge
-        if core_judge.enabled() and caps.get("reference_batch_protocol") == "editor-reference-batch-v1" and caps.get("reference_batch_online_nodes", 0) > 0:
+        if not doc["info"]["interactive"] and core_judge.enabled() and caps.get("reference_batch_protocol") == "editor-reference-batch-v1" and caps.get("reference_batch_online_nodes", 0) > 0:
             options["reference_batch_protocol"] = caps["reference_batch_protocol"]
     if uses_judge:
         from .judge_bridge import compatible, capabilities

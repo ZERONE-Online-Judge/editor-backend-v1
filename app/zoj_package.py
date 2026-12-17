@@ -33,14 +33,15 @@ def statement_language_code(value):
 
 
 def check_compatibility(doc, options):
-    issues = []
+    from .judge_bridge import interactor_issues
+    issues = interactor_issues(doc)
     info = doc["info"]
     if not doc["checker"]:
         issues.append("ZOJ에서 사용할 checker를 선택하세요.")
     if "editor-project.json" in doc["files"] or "editor-project.json" in doc["solutions"]:
         issues.append("editor-project.json은 ZOJ 작업 자료용 파일명입니다. 파일명을 바꾸세요.")
-    if info["interactive"] or info["input_file"] != "stdin" or info["output_file"] != "stdout":
-        issues.append("ZOJ는 현재 표준 입출력의 비대화형 문제를 지원합니다.")
+    if info["input_file"] != "stdin" or info["output_file"] != "stdout":
+        issues.append("파일 입출력 대신 표준 입출력을 선택하세요.")
     if info["points_enabled"]:
         selected = selected_testsets(doc, options, "package")
         batches = [[(name, test) for name in selected for test in expanded_tests(doc["testsets"][name])]] if options.get("testsets") is not None else [
@@ -137,14 +138,14 @@ def build_zoj_package(job, testsets):
         images = {}
         generators = {t.get("command", "").split()[0] for tests in testsets.values() for t in tests if t.get("command")}
         for name, source in doc["files"].items():
-            role = next((role for role in ("checker", "validator", "interactor") if doc[role] == name), None)
+            role = next((role for role in ("checker", "validator", "interactor") if doc[role] == name and (role != "interactor" or doc["info"]["interactive"])), None)
             if role:
                 category = "package-files/" + role
             elif name in generators:
                 category = "package-files/generator"
             else:
                 category = ("editorial-assets" if name in private_images else "assets") if source["kind"] == "statement" else "package-files/package-resource"
-            aid = asset(name, read_blob(source["sha256"]), category, source["language"] if role == "checker" else None)
+            aid = asset(name, read_blob(source["sha256"]), category, source["language"] if role in {"checker", "interactor"} else None)
             if source["kind"] == "statement":
                 images[name] = "asset://" + aid
         if doc["checker"].startswith("std::"):
@@ -178,7 +179,9 @@ def build_zoj_package(job, testsets):
                 cases.append({"display_order": order, "input": file(path + ".in", inp), "output": file(path + ".out", out),
                     "time_limit_ms_override": None, "memory_limit_mb_override": None})
                 if active and test["sample"]:
-                    from .statement_samples import display
+                    from .statement_samples import display, public_sample
+                    if not public_sample(doc, test):
+                        raise ValueError("인터랙티브 예제에는 공개할 지문 표시용 입력과 출력을 모두 지정하세요.")
                     examples.append({"input": display(test, "input"), "output": display(test, "output"),
                         "note": rewrite_images(test["description"], doc["files"], images)})
             testset = {"version": version, "is_active": active, "testcases": cases}

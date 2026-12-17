@@ -6,6 +6,12 @@ from .test_line_endings import normalize_test_bytes
 FIELDS = {"statement_input", "statement_output", "verify_statement_io"}
 
 
+def public_sample(doc, test):
+    """An interaction transcript can never default to private judging data."""
+    return test.get("sample") and (not doc["info"].get("interactive") or
+        (test.get("statement_input") is not None and test.get("statement_output") is not None))
+
+
 def display(test, field):
     custom = test.get("statement_input" if field == "input" else "statement_output")
     if custom is not None: return normalize_test_bytes(custom.encode()).decode()

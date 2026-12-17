@@ -8,9 +8,13 @@ from .sandbox import SandboxError
 from .test_line_endings import normalize_test_bytes
 
 
-def run(pipeline, name, content, answer):
+def run(pipeline, name, content, answer, *, preparation=False):
     reference = answer is None
-    if reference:
+    if reference and pipeline.doc["info"]["interactive"]:
+        # Generated stress inputs have no private answer file. The interactor
+        # evaluates the reference directly. Do not play the dialogue twice.
+        answer = b""
+    elif reference:
         # Produce the answer with the same native resource policy before
         # comparing it through the problem checker.
         pipeline.event(f"기준 정답 생성 · {name}")
@@ -29,11 +33,11 @@ def run(pipeline, name, content, answer):
     while not budget.acquire(timeout=.2):
         pipeline.sandbox.check_cancelled()
     try:
-        record = run_batch(pipeline, identity, name, pipeline.job.options["testset"], [test], "stress-" + uuid4().hex, threading.Event())
+        record = run_batch(pipeline, identity, name, pipeline.job.options.get("testset", "tests"), [test], ("interactive-reference-" if preparation else "stress-") + uuid4().hex, threading.Event())
     finally:
         budget.release()
     with pipeline.result_lock:
-        runs = pipeline.result.setdefault("stress_judge_runs", [])
+        runs = pipeline.result.setdefault("interactive_reference_runs" if preparation else "stress_judge_runs", [])
         runs.append({key:record[key] for key in ("id", "node_name", "agent_version", "runtime_revision", "status")})
         runs[-1]["solution"] = name
         del runs[:-2000]
