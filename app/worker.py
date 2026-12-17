@@ -33,7 +33,8 @@ def claim_job():
         row = db.scalar(select(Job).where(Job.status == "queued",
             Job.options["catalog_id"].as_string() == CATALOG_ID,
             Job.options["catalog_digest"].as_string() == CATALOG_DIGEST)
-            .order_by(Job.created_at).limit(1).with_for_update(skip_locked=True))
+            .order_by(Job.options["collection_batch"].as_boolean().is_(True),
+                      Job.created_at, Job.id).limit(1).with_for_update(skip_locked=True))
         if not row:
             return None
         lease = uid()

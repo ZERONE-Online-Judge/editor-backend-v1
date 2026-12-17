@@ -159,12 +159,20 @@ def reusable_package_response(db, user, problem_id, revision, doc, options):
     return {**job_json(row, application=db.get(JobApplication, (row.id, user.id)), requester=db.get(User, row.user_id)), "reused": True}
 
 
-def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *, from_committed_revision: bool = False, commit: bool = True, capabilities_snapshot: dict | None = None, folder_export_id: str | None = None):
+def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *, from_committed_revision: bool = False, commit: bool = True, capabilities_snapshot: dict | None = None, folder_export_id: str | None = None, collection_batch: bool = False):
     problem, access = authorize(db, problem_id, user)
     require(access, job_permission(values.kind))
     writer = editing(access) and (values.kind != "render" or has(access, "edit_statements"))
     translator_render = values.kind == "render" and has(access, "translate")
     options = values.options.model_dump()
+    # The offline intake CLI passes this keyword directly. It is deliberately
+    # absent from both HTTP request models and the editable job fields.
+    if collection_batch:
+        if (values.kind != "verify" or not from_committed_revision or values.revision is None
+                or options["snapshot"] != "committed" or problem.owner_id != user.id
+                or options["auto_apply"] or options["temporary_solutions"]):
+            fail("invalid_options", "수집 검증은 소유자의 저장된 버전만 사용할 수 있습니다.")
+        options["collection_batch"] = True
     if options["single_verification"]:
         from .single_verification import validate_request
         validate_request(values.kind, options)
@@ -421,9 +429,13 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
         for row in cached:
             if row.options == options:
                 return job_json(row, application=db.get(JobApplication, (row.id, user.id)), requester=db.get(User, row.user_id))
-    active = db.scalars(select(Job).where(Job.user_id == user.id, Job.status.in_(["queued", "running"]))).all()
-    if len(active) >= MAX_ACTIVE_JOBS_PER_USER:
-        fail("too_many_jobs", f"동시에 요청할 수 있는 검증 작업은 {MAX_ACTIVE_JOBS_PER_USER}개입니다.", 429)
+    batch = Job.options["collection_batch"].as_boolean().is_(True)
+    limit = 10_000 if collection_batch else MAX_ACTIVE_JOBS_PER_USER
+    active = db.scalar(select(func.count()).select_from(Job).where(
+        Job.user_id == user.id, Job.status.in_(["queued", "running"]),
+        batch if collection_batch else ~batch))
+    if active >= limit:
+        fail("too_many_jobs", f"동시에 요청할 수 있는 검증 작업은 {limit}개입니다.", 429)
     for _, content in temporary:
         put_blob(db, problem_id, content)
     row = Job(problem_id=problem_id, user_id=user.id, kind=values.kind, document=doc, document_hash=hash_value,
