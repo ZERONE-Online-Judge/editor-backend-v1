@@ -14,9 +14,9 @@ services:
     group_add: ["${DOCKER_GID:?Specify the socket group}"]
     stop_grace_period: 8m
     pids_limit: 192
-    mem_limit: 6g
-    memswap_limit: 6g
-    cpus: 2
+    mem_limit: ${PREPARATION_CONTROLLER_MEMORY:-6g}
+    memswap_limit: ${PREPARATION_CONTROLLER_MEMORY:-6g}
+    cpus: ${PREPARATION_CONTROLLER_CPUS:-2}
     environment:
       EDITOR_EXECUTION_TRANSPORT: local
       EDITOR_AUTH_MODE: local
@@ -26,6 +26,8 @@ services:
       EDITOR_RENDER_IMAGE: ${PREPARATION_RENDERER:?Pin the renderer}
       EDITOR_TASKFS_HELPER_IMAGE: ${PREPARATION_HELPER:?Pin the trusted helper}
       EDITOR_PREPARATION_SLOTS: ${PREPARATION_SLOTS:-4}
+      EDITOR_PREPARATION_BUILD_SLOTS: ${PREPARATION_BUILD_SLOTS:-1}
+      EDITOR_PREPARATION_MEMORY_MIB: ${PREPARATION_MEMORY_MIB:-8192}
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro

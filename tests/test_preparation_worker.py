@@ -224,3 +224,73 @@ def test_reserve_before_upload_accounts_for_compiler_and_input():
     assert preparation_rpc.reservation(big) > preparation_rpc.reservation(small)
     big['config']['memory_mb'] = 2048
     assert preparation_rpc.reservation(big) > 2048 * 1024**2
+
+
+def test_different_builds_overlap_and_failure_releases_key():
+    cache = BuildCache()
+    both = threading.Barrier(2, timeout=4)
+    def build():
+        both.wait()
+        return dict(status="ok", exit_code=0)
+    def execute(revision):
+        return cache.get("compile", payload(), revision, lambda: None, build)[1]
+    with ThreadPoolExecutor(2) as pool:
+        assert not any(pool.map(execute, ("first", "second")))
+    assert execute("second")
+    def abort():
+        raise ConnectionAbortedError()
+    with pytest.raises(ConnectionAbortedError):
+        cache.get("compile", payload(), "other", lambda: None, abort)
+    assert not cache.building
+
+
+def test_preparation_capacity_is_independent_of_transfer_budget():
+    from app import parallel
+    from app.config import Settings
+    settings = Settings(auth_mode="local", preparation_slots=12, preparation_build_slots=2,
+                        preparation_memory_mib=16384)
+    capacity = settings.preparation_memory_mib * 1024**2
+    single = parallel.MEMORY_BUDGET_BYTES
+    assert capacity == 2 * single
+    with parallel.memory_budget(single, lambda: None, capacity=capacity):
+        with parallel.memory_budget(single, lambda: None, capacity=capacity):
+            assert parallel._memory_used == capacity
+    assert not parallel._memory_used
+    assert parallel.MEMORY_BUDGET_BYTES == single
+    for key, excess in [("preparation_slots", 13), ("preparation_build_slots", 3),
+                        ("preparation_memory_mib", 16385)]:
+        with pytest.raises(ValueError):
+            Settings(auth_mode="local", **{key: excess})
+
+
+def test_cold_start_reserves_idle_loops_only(monkeypatch):
+    import errno
+    import fcntl
+    import io
+    import os
+    import sys
+    from app import preparation_worker as worker
+    commands = []
+    monkeypatch.setattr(worker.subprocess, "run", lambda argv, **kw: commands.append(argv))
+    helper = 'sha256:' + '0' * 64
+    worker.prepare_loop_devices(helper, 12)
+    with pytest.raises(ValueError):
+        worker.prepare_loop_devices(helper, 13)
+    with pytest.raises(ValueError):
+        worker.prepare_loop_devices("untested:latest", 1)
+    [argv] = commands
+    assert '--network=none' in argv and '--cap-drop=ALL' in argv
+    assert '--privileged' not in argv and '--device=/dev/loop-control:rw' in argv
+    assert argv[-1] == '14'
+    seen = []
+    def allocate(ctl, op, index):
+        assert op == 0x4C80
+        seen.append(index)
+        if index < 8:
+            raise OSError(errno.EEXIST, "present")
+    monkeypatch.setattr(fcntl, 'ioctl', allocate)
+    monkeypatch.setattr(sys, 'argv', ['probe', argv[-1]])
+    monkeypatch.setattr(os.path, 'isdir', lambda path: True)
+    monkeypatch.setattr(os.path, 'exists', lambda path: path.startswith('/sys/block/loop0/'))
+    exec(argv[-2], {"open": lambda *a, **kw: io.BytesIO()})
+    assert seen == list(range(15))

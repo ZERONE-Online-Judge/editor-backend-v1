@@ -12,6 +12,7 @@ import signal
 import socket
 import socketserver
 import stat
+import subprocess
 import threading
 import time
 
@@ -25,6 +26,44 @@ from .workspace_cleanup import recover, require_ready
 
 LOG = logging.getLogger("preparation")
 MIB = 1024**2
+
+
+# Docker snapshots available /dev entries when each trusted TaskFS helper
+# starts. On a freshly booted host the kernel may expose just eight loops.
+# Materialize free devices before admitting work, without attaching a file
+# or modifying any existing association. Only the pinned bootstrap gets
+# loop-control, never the caller or the compiler/runtime containers.
+_LOOP_SETUP = """
+import errno, fcntl, os, sys
+remaining = int(sys.argv[1])
+if not 1 <= remaining <= 14:
+    raise ValueError("invalid loop count")
+with open('/dev/loop-control', 'rb+', buffering=0) as ctl:
+    for index in range(64):
+        try:
+            fcntl.ioctl(ctl, 0x4C80, index)  # LOOP_CTL_ADD
+        except OSError as exc:
+            if exc.errno != errno.EEXIST:
+                raise
+        path = '/sys/block/loop' + str(index)
+        if os.path.isdir(path) and not os.path.exists(path + '/loop/backing_file'):
+            remaining -= 1
+            if remaining == 0:
+                break
+if remaining:
+    raise RuntimeError("insufficient free loop devices")
+"""
+
+
+def prepare_loop_devices(helper, slots):
+    if (not re.fullmatch(r"sha256:[0-9a-f]{64}", helper)
+            or type(slots) is not int or not 1 <= slots <= 12):
+        raise ValueError("invalid preparation bootstrap")
+    subprocess.run(["docker", "run", "--rm", "--network=none", "--read-only",
+                    "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                    "--device=/dev/loop-control:rw", "--memory=64m", "--pids-limit=8",
+                    "--entrypoint=python", helper, "-IBS", "-c", _LOOP_SETUP,
+                    str(slots + 2)], check=True, timeout=30)
 
 
 class DockerMetadata:
@@ -75,33 +114,43 @@ class BuildCache:
         self.limit = limit
         self.entries = OrderedDict()
         self.size = 0
-        self.lock = threading.Lock()
+        self.changed = threading.Condition()
+        self.building = set()
 
     def get(self, role, value, revision, check, build):
         if role not in ("compile", "package-build"):
             return build(), False
         identity = [revision, role, value["config"], value["files"]]
         key = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).digest()
-        # Serialize costly builds, including concurrent misses for the same key.
-        while not self.lock.acquire(timeout=.2):
+        # One producer per key. The slot limiter bounds distinct builds.
+        with self.changed:
+            while key in self.building:
+                check()
+                self.changed.wait(.2)
             check()
-        try:
-            check()
-            if key in self.entries:
+            cached = self.entries.get(key)
+            if cached is None:
+                self.building.add(key)
+            else:
                 self.entries.move_to_end(key)
-                return json.loads(self.entries[key]), True
+        if cached is not None:
+            return json.loads(cached), True
+        try:
             result = build()
             check()
             if result["status"] == "ok" and result["exit_code"] == 0:
                 data = json.dumps(result).encode()
                 if len(data) <= self.limit:
-                    self.entries[key] = data
-                    self.size += len(data)
-                    while len(self.entries) > 128 or self.size > self.limit:
-                        self.size -= len(self.entries.popitem(last=False)[1])
+                    with self.changed:
+                        self.entries[key] = data
+                        self.size += len(data)
+                        while len(self.entries) > 128 or self.size > self.limit:
+                            self.size -= len(self.entries.popitem(last=False)[1])
             return result, False
         finally:
-            self.lock.release()
+            with self.changed:
+                self.building.remove(key)
+                self.changed.notify_all()
 
 
 @contextmanager
@@ -146,7 +195,7 @@ class Handler(socketserver.BaseRequestHandler):
             charge = header["reservation"]
             if type(charge) is not int or not MIB <= charge <= MEMORY_BUDGET_BYTES:
                 raise ValueError("invalid memory reservation")
-            with entry, acquire(server.slots, check), memory_budget(charge, check):
+            with entry, acquire(server.slots, check), memory_budget(charge, check, capacity=server.memory_capacity):
                 send(sock, {"revision": server.revision}, 512)
                 value = receive(sock, min(MAX_WIRE_BYTES, charge), check)
                 total = validate_tool(role, value)
@@ -187,8 +236,10 @@ class Worker(socketserver.ThreadingUnixStreamServer):
                 hashlib.sha256(Path(__file__).read_bytes()).hexdigest()], sort_keys=True).encode()).hexdigest()
         finally:
             sandbox.close()
+        prepare_loop_devices(self.helper, settings.preparation_slots)
         self.slots = threading.BoundedSemaphore(settings.preparation_slots)
-        self.build_slots = threading.BoundedSemaphore(1)
+        self.build_slots = threading.BoundedSemaphore(settings.preparation_build_slots)
+        self.memory_capacity = settings.preparation_memory_mib * MIB
         self.cache = BuildCache()
         path = Path(SOCKET)
         if path.exists():
@@ -220,7 +271,9 @@ def main():
         def stop(*args):
             threading.Thread(target=server.shutdown).start()
         signal.signal(signal.SIGTERM, stop)
-        LOG.info("preparation service ready, slots=%s", get_settings().preparation_slots)
+        settings = get_settings()
+        LOG.info("preparation ready, slots=%s builds=%s memory_mib=%s", settings.preparation_slots,
+                 settings.preparation_build_slots, settings.preparation_memory_mib)
         server.serve_forever()
     metadata.client.close()
 

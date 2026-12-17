@@ -30,7 +30,9 @@ class Settings(BaseSettings):
     taskfs_helper_image: str = "zoj-editor-taskfs:v1"
     execution_transport: Literal["local", "agent"] | None = None
     preparation_enabled: bool = False
-    preparation_slots: int = Field(default=4, ge=1, le=8)
+    preparation_slots: int = Field(default=4, ge=1, le=12)
+    preparation_build_slots: int = Field(default=1, ge=1, le=2)
+    preparation_memory_mib: int = Field(default=8192, ge=8192, le=16384)
     worker_concurrency: int = Field(default=2, ge=1, le=32)
     test_parallelism: int = Field(default=4, ge=1, le=16)
     execution_concurrency: int = Field(default=4, ge=1, le=16)

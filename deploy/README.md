@@ -261,11 +261,18 @@ API에는 이 소켓도 연결하지 않습니다. 컴파일과 사용자 코드
 컨트롤러가 재시작되면 캐시는 비워집니다. 이 캐시는 실제 풀이 판정을 재사용하지 않습니다.
 
 배포 전에 운영과 같은 런타임과 렌더러, 해당 버전의 TaskFS 헬퍼와 검증된 API 이미지를
-준비합니다. 전용 Compose 프로젝트의 환경 파일에 아래 설정을 저장합니다.
+준비합니다. 기동 시 고정한 TaskFS 이미지가 네트워크 없이 `/dev/loop-control`만
+전달받아 빈 루프 장치를 슬롯 수보다 두 개 더 확보합니다. 기존 연결은 건드리지
+않습니다. 이 준비에 실패하면 작업을 받지 않습니다.
+
+전용 Compose 프로젝트의 환경 파일에 아래 설정을 저장합니다.
 
 - `PREPARATION_IMAGE`, `PREPARATION_RUNNER`, `PREPARATION_RENDERER`, `PREPARATION_HELPER`에는 각 이미지 ID를 지정합니다.
 - `DOCKER_GID`는 호스트 Docker 소켓의 그룹 번호입니다.
-- `PREPARATION_SLOTS`는 서버 전체의 동시 실행 상한입니다. 컴파일은 하나씩 실행하며, 메모리 예약량에 따라 병렬 수를 줄입니다.
+- `PREPARATION_SLOTS`로 동시 실행 수를 1~12개로 제한합니다. 기본값은 4입니다.
+- `PREPARATION_BUILD_SLOTS`는 이 중 컴파일에 쓸 수 있는 슬롯 수입니다. 기본값은 1이며, 최대 2개입니다. 동일한 빌드는 한 번만 수행합니다.
+- `PREPARATION_MEMORY_MIB`는 준비 작업 전체의 메모리 예약 상한입니다. 기본값은 8192이며, 최대 16384입니다. 큰 파일은 예약량에 따라 동시 실행 수가 줄어듭니다. 일반 워커의 전송 버퍼와 실제 채점의 한도는 별도로 관리합니다.
+- `PREPARATION_CONTROLLER_MEMORY`와 `PREPARATION_CONTROLLER_CPUS`는 준비 컨트롤러 컨테이너 자체의 상한입니다. 기본값은 6g와 2입니다.
 
 `docker compose -f deploy/compose.preparation.yaml up -d --pull never --wait`로 컨트롤러를 먼저 시작합니다.
 배포 조정기는 설치된 컨트롤러의 정상 상태를 확인하고 API와 워커에 준비 작업 분리를 적용합니다.

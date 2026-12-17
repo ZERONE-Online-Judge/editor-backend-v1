@@ -19,14 +19,18 @@ def memory_required(input_bytes, output_bytes, artifact_bytes=0):
 
 
 @contextmanager
-def memory_budget(required_bytes, check):
+def memory_budget(required_bytes, check, *, capacity=None):
     global _memory_used
+    if capacity is None:
+        capacity = MEMORY_BUDGET_BYTES
+    if type(capacity) is not int or capacity < 1:
+        raise ValueError("Invalid memory capacity")
     if type(required_bytes) is not int or required_bytes < 0:
         raise ValueError("Invalid Editor memory reservation")
     # Preserve valid single-request caps: an oversized estimate runs alone.
-    charge = min(required_bytes, MEMORY_BUDGET_BYTES)
+    charge = min(required_bytes, capacity)
     with _memory_condition:
-        while _memory_used + charge > MEMORY_BUDGET_BYTES:
+        while _memory_used + charge > capacity:
             check_stopped()
             check()
             _memory_condition.wait(.1)
