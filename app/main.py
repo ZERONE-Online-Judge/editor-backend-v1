@@ -68,6 +68,8 @@ app.include_router(collaboration.router)
 app.include_router(jobs.router)
 
 app.include_router(packages.router)
+from . import source_imports
+app.include_router(source_imports.router)
 app.include_router(zoj.router)
 from . import zoj_problems
 app.include_router(zoj_problems.router)

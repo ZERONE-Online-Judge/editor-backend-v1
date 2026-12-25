@@ -120,6 +120,15 @@ class Problem(Base):
     __table_args__ = (UniqueConstraint("owner_id", "slug"),)
 
 
+class ImportSource(Base):
+    __tablename__ = "import_sources"
+    problem_id: Mapped[str] = mapped_column(ForeignKey("problems.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    reference: Mapped[str] = mapped_column(String(80))
+    revision: Mapped[int] = mapped_column(Integer)
+
+
 class Access(Base):
     __tablename__ = "accesses"
     problem_id: Mapped[str] = mapped_column(ForeignKey("problems.id", ondelete="CASCADE"), primary_key=True)

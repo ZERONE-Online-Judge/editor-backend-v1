@@ -242,7 +242,7 @@ def build_zoj_package(job, testsets):
         "testset": job.options["testset"], "testsets": selected, "statement_language": job.options["statement_language"]}
 
 
-def restore_editor_snapshot(archive, db, problem_id):
+def restore_editor_snapshot(archive, db, problem_id, *, live_contest=False):
     manifest = json.loads(archive.read("manifest.json"))
     if manifest.get("format") != "zoj-problem" or manifest.get("version") != 1:
         raise ValueError("지원하지 않는 ZOJ ZIP 버전입니다.")
@@ -251,6 +251,23 @@ def restore_editor_snapshot(archive, db, problem_id):
         if len(content) != item["size"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
             raise ValueError("ZOJ ZIP 파일 무결성 검사가 실패했습니다.")
     item = next((a for a in manifest["assets"] if a["original_filename"] == "editor-project.json" and a["category"] in {"assets", "package-files/package-resource"}), None)
+    if live_contest:
+        from .native_editor import editor_snapshot
+        old = json.loads(archive.read(item["file"])) if item else None
+        if item:
+            manifest["assets"].remove(item)
+        payloads = {entry["path"]: entry for entry in manifest["files"]}
+        # Contest can change tests and statements after the original export.
+        # Treat only blobs from the archive as files, never inline manifest data.
+        known = set(payloads)
+        snapshot = editor_snapshot(manifest, old, payloads, 0)
+        doc = Document.model_validate(migrated_document(snapshot["document"])).model_dump()
+        for sha in references(doc):
+            path = snapshot["blobs"][sha]
+            content = archive.read(path) if path in known else payloads[path]["bytes"]
+            if put_blob(db, problem_id, content)["sha256"] != sha:
+                raise ValueError("대회 자료의 체크섬이 다릅니다.")
+        return doc
     if not item:
         raise ValueError("이 ZOJ ZIP에는 Editor 작업 자료가 없습니다. Editor에서 내보낸 ZOJ ZIP을 선택하세요.")
     snapshot = json.loads(archive.read(item["file"]))

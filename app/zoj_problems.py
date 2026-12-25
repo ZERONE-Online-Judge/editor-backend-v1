@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from .auth import current_user
 from .config import get_settings
-from .db import User, session_dependency
+from .db import ImportSource, User, session_dependency
 from .domain import authorize, fail
 from .file_limits import MAX_ZOJ_ARCHIVE_BYTES
 from .schema import Strict
@@ -47,12 +47,18 @@ def publications(problem_id: str = Path(pattern=problem_id_pattern), user: User 
     settings = get_settings()
     if not settings.problems_api_url:
         return {"configured": False, "requests": []}
+    origin = db.get(ImportSource, problem_id)
+    if origin and origin.kind in ("review", "revision"):
+        return {"configured": True, "review_only": True, "requests": [], "targets": []}
+    pinned = origin and origin.kind == "published"
     query = urlencode({"source_problem_id": problem_id})
     result = remote("GET", f"{bridge_path}?{query}", user, timeout=15, purpose=PROBLEMS_BRIDGE_PURPOSE)
+    if pinned:
+        query += "&" + urlencode({"target_problem_id": origin.reference})
     updates = remote("GET", f"{update_bridge_path}?{query}", user, timeout=15, purpose=PROBLEMS_BRIDGE_PURPOSE)
     if any(not isinstance(value, list) for value in (result.get("requests"), updates.get("requests"), updates.get("targets"))):
         fail("problems_invalid_response", "ZOJ Problems 요청 목록 응답을 확인할 수 없습니다.", 503)
-    return {"configured": True, "public_origin": settings.problems_public_origin.rstrip("/"),
+    return {"configured": True, **({"base_revision": origin.revision} if pinned else {}), "public_origin": settings.problems_public_origin.rstrip("/"),
             "requests": [*result["requests"], *updates["requests"]], "targets": updates["targets"]}
 
 
@@ -62,6 +68,11 @@ def request_publication(values: PublicationRequest, problem_id: str = Path(patte
     if not get_settings().problems_api_url:
         fail("problems_not_configured", "ZOJ Problems 전송 연결이 아직 설정되지 않았습니다.", 503)
     job, path, sha = verified_package(problem_id, values.job_id, user, db)
+    origin = db.get(ImportSource, problem_id)
+    if origin and origin.kind == "published" and (
+        str(values.target_problem_id) != origin.reference or values.expected_revision != origin.revision
+    ):
+        fail("wrong_publication_base", "가져온 문제 번호와 버전으로만 수정 요청을 보낼 수 있습니다.", 409)
     if path.stat().st_size > MAX_ZOJ_ARCHIVE_BYTES:
         fail("problems_package_too_large", "ZOJ Problems 공개 요청은 2GiB 이하의 검증 패키지만 지원합니다.", 413)
     params = {"source_problem_id": problem_id, "source_revision": job.revision}

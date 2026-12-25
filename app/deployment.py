@@ -13,6 +13,8 @@ from .db import engine
 # backward-compatible changes may be listed; destructive changes need a separate
 # maintenance deployment. Never downgrade a shared production database.
 ONLINE_MIGRATIONS: dict[str, str] = {
+    # New import source table only. No existing row or write path needs a backfill.
+    "7a78ae9e58ba": "6ea8d9c71ccfe5e1ea71d8928dfd4a787bf0308b4880201e276f9b550660aa77",
     # New outbox table only. Existing API/worker rows and writes stay valid.
     "6bd843c572e1": "815f07dd06bec2c681ebf5aabf63460a811b1f6e90081e030f59df09447eefb8",
     # Two nullable profile columns. Legacy API and worker writes stay valid.

@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from .auth import current_user
 from .config import get_settings
-from .db import Job, Publication, User, WorkingCopy, session_dependency
+from .db import ImportSource, Job, Publication, User, WorkingCopy, session_dependency
 from .domain import authorize, document_hash, fail
 from .file_limits import MAX_ZOJ_ARCHIVE_BYTES
 from .schema import Strict
@@ -34,10 +34,8 @@ def signed_headers(method, path, email, body_sha, secret, *, purpose):
         "X-Editor-Content-Sha256": body_sha, "X-Editor-Signature": signature, "Content-Type": "application/zip"}
 
 
-def remote(method, path, user, package=None, sha=None, *, timeout=None, purpose=ZOJ_BRIDGE_PURPOSE):
+def bridge_request(method, path, user, sha, purpose):
     settings = get_settings()
-    if timeout is None:
-        timeout = 300 if package is not None else 120
     api_url, secret, ca_file = settings.zoj_api_url, settings.zoj_bridge_secret, settings.zoj_ca_file
     if purpose == PROBLEMS_BRIDGE_PURPOSE:
         api_url, secret, ca_file = settings.problems_api_url, settings.problems_bridge_secret, settings.problems_ca_file
@@ -49,6 +47,13 @@ def remote(method, path, user, package=None, sha=None, *, timeout=None, purpose=
         secret.get_secret_value(), purpose=purpose)
     target = api_url.rstrip("/") + path.removeprefix("/api")
     context = ssl.create_default_context(cafile=str(ca_file)) if ca_file else True
+    return target, headers, context
+
+
+def remote(method, path, user, package=None, sha=None, *, timeout=None, purpose=ZOJ_BRIDGE_PURPOSE):
+    if timeout is None:
+        timeout = 300 if package is not None else 120
+    target, headers, context = bridge_request(method, path, user, sha, purpose)
     try:
         with httpx.Client(timeout=httpx.Timeout(timeout, connect=5), verify=context, follow_redirects=False, trust_env=False) as client:
             if package:
@@ -125,6 +130,9 @@ def require_transfer_copy(problem, user, db):
 
 def verified_package(problem_id, job_id, user, db):
     problem, _ = authorize(db, problem_id, user, permission="publish")
+    origin = db.get(ImportSource, problem_id)
+    if origin and origin.kind in ("review", "revision"):
+        fail("review_only", "검토용 작업본은 전송할 수 없습니다. 검토 화면에서 심사를 완료하세요.", 403)
     job = db.get(Job, job_id)
     if not job or job.problem_id != problem_id or job.kind != "package" or job.status != "completed" or job.result.get("package", {}).get("format") != "zoj" or not job.result.get("package", {}).get("verified"):
         fail("zoj_package_required", "검증을 완료한 ZOJ 형식 패키지를 먼저 만드세요.", 409)

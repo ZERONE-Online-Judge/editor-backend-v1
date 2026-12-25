@@ -312,7 +312,7 @@ async def import_package(request: Request, name: str, slug: str, folder_id: str 
         return await run_in_threadpool(restore_package, uploaded, values, folder_id, user, db)
 
 
-def restore_package(content, values, folder_id, user, db):
+def restore_package(content, values, folder_id, user, db, *, origin=None):
     # Recheck after receiving the archive, without keeping a transaction open
     # throughout the asynchronous upload.
     owned_folder(db, user, folder_id, permission="create_problems")
@@ -325,7 +325,7 @@ def restore_package(content, values, folder_id, user, db):
     report = {"format": "editor", "warnings": [], "preserved_files": []}
     try:
         manifest_path = next((n for n in archive.namelist() if PurePosixPath(n).name == "editor.json"), None)
-        if manifest_path:
+        if manifest_path and not origin:
             if archive.getinfo(manifest_path).file_size > 4 * 1024 * 1024:
                 raise ValueError("Manifest too large")
             manifest = json.loads(archive.read(manifest_path))
@@ -341,7 +341,7 @@ def restore_package(content, values, folder_id, user, db):
         elif "manifest.json" in archive.namelist():
             report["format"] = "zoj"
             from .zoj_package import restore_editor_snapshot
-            doc = restore_editor_snapshot(archive, db, problem.id)
+            doc = restore_editor_snapshot(archive, db, problem.id, live_contest=bool(origin and origin.kind == "contest"))
         else:
             report["format"] = "polygon"
             doc = polygon_document(archive, db, problem.id, values.name, report)
@@ -350,6 +350,9 @@ def restore_package(content, values, folder_id, user, db):
         problem.document, report["line_endings"] = normalize_test_document(db, problem.id, doc)
         if report["line_endings"]["tests"]:
             report["warnings"].append("가져온 테스트 입력·정답의 텍스트 줄바꿈을 LF로 통일했습니다. 원본 파일은 유지됩니다.")
+        if origin:
+            origin.problem_id = problem.id
+            db.add(origin)
         db.add(Access(problem_id=problem.id, user_id=user.id, role="OWNER"))
         place(db, user, problem.id, folder_id, permission="create_problems")
         db.add(Revision(problem_id=problem.id, number=0, author_id=user.id, message="문제 패키지 가져오기", document=copy.deepcopy(problem.document)))
