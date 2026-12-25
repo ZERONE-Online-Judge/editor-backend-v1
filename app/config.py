@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     env: str = "development"
     database_url: str = "sqlite:///./data/editor.db"
     data_dir: Path = Path("data")
+    active_file_limit_bytes: int = Field(default=200 * 1024**3, ge=1)
     archive_idle_days: int = Field(default=30, ge=2, le=3650)
     work_dir: Path = Path("data/work")
     public_origin: str = "http://localhost:5190"

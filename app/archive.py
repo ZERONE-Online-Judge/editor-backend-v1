@@ -12,11 +12,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 import time
 from uuid import UUID
 
-from sqlalchemy import select, tuple_, union
+from sqlalchemy import func, select
 
 from .admission import DISK_FLOOR, GIB
 from .config import get_settings
@@ -25,6 +26,10 @@ from .db import Blob, Job, Problem, SessionLocal, WorkingCopy
 LOG = logging.getLogger("editor.archive")
 DAY = 86400
 CHUNK = 1024**2
+ACCESS_REFRESH = 60
+# Leave time between handing a path to a reader and making it eligible.
+READ_GRACE = 5 * ACCESS_REFRESH
+CAPACITY_INTERVAL = 60
 DIGEST = re.compile("[a-f0-9]{64}")
 
 
@@ -130,9 +135,9 @@ def materialize(path):
     relative = path.relative_to(data)
     if ".." in relative.parts or relative.parts[0] not in {"blobs", "packages", "rendered"}:
         raise ArchiveError("Invalid archive path")
-    # Recent objects cannot be evicted by the daily maintenance pass.
+    # A cache hit must remain protected during a capacity sweep too.
     try:
-        if path.stat().st_mtime > time.time() - DAY:
+        if path.stat().st_mtime > time.time() - ACCESS_REFRESH:
             return path
     except FileNotFoundError:
         pass
@@ -220,100 +225,204 @@ def evict(data, relative, cutoff, digest, size):
             return size
 
 
-def candidates(data, cutoff):
-    """Keep every shared blob referenced by any recent or queued project."""
-    active = union(
-        select(Problem.id).where(Problem.updated_at >= cutoff),
-        select(WorkingCopy.problem_id).where(WorkingCopy.updated_at >= cutoff),
-        select(Job.problem_id).where((Job.status.in_(["queued", "running"])) |
-                                     (Job.created_at >= cutoff) | (Job.finished_at >= cutoff)),
-    )
+def record_access(project):
+    """Coalesce editor reads without changing the document's modification time."""
+    data = get_settings().data_dir
+    if not (data / ".archive-uuid").is_file() or not re.fullmatch("[a-f0-9]{32}", project):
+        return
+    marker = data / ".project-use" / project
+    try:
+        try:
+            if marker.stat().st_mtime > time.time() - ACCESS_REFRESH:
+                return
+        except FileNotFoundError:
+            marker.parent.mkdir(mode=0o700, exist_ok=True)
+        marker.touch(mode=0o600)
+    except OSError:
+        LOG.warning("Could not record Editor project access", exc_info=True)
+
+
+def active_bytes(data, stopped):
+    """Count allocated file blocks once, excluding scratch, imports and HDD."""
+    def usage(folder):
+        total = 0
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if stopped():
+                    break
+                if entry.name.startswith((".write-", ".restore-")):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        total += usage(entry.path)
+                    else:
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISREG(info.st_mode):
+                            total += info.st_blocks * 512
+                except FileNotFoundError:
+                    continue
+        return total
+
+    return sum(usage(folder) for name in ("blobs", "packages", "rendered")
+               if (folder := data / name).is_dir() and not folder.is_symlink())
+
+
+def project_order(data, cutoff):
     with SessionLocal() as db:
-        busy = set(db.scalars(active))
-        protected = set(db.scalars(select(Blob.sha256).where(Blob.problem_id.in_(active))))
-    # Keyset paging avoids holding a DB connection during disk I/O.
-    cursor = ""
-    while True:
+        recent = dict(db.execute(select(Problem.id, Problem.updated_at)).all())
+        for project, updated in db.execute(select(WorkingCopy.problem_id, func.max(WorkingCopy.updated_at))
+                                           .group_by(WorkingCopy.problem_id)):
+            recent[project] = max(recent[project], updated)
+        for project, created, finished in db.execute(select(
+                Job.problem_id, func.max(Job.created_at), func.max(Job.finished_at)).group_by(Job.problem_id)):
+            recent[project] = max(recent[project], created, finished or 0)
+        for project in db.scalars(select(Job.problem_id).where(Job.status.in_(["queued", "running"]))):
+            recent.pop(project, None)
+    directory = data / ".project-use"
+    if directory.is_dir():
+        for marker in directory.iterdir():
+            if marker.name in recent:
+                recent[marker.name] = max(recent[marker.name], marker.stat().st_mtime)
+    return sorted((used, project) for project, used in recent.items() if used < cutoff)
+
+
+def candidates(data, cutoff, stopped, project_id=None):
+    order = project_order(data, cutoff)
+    if project_id is not None:
+        order = [(used, key) for used, key in order if key == project_id]
+    if not order or stopped():
+        return
+    # Shared content only becomes eligible at its newest referencing project.
+    # Queued and active projects are absent from the order and keep their share.
+    with SessionLocal() as db:
+        shared = dict(db.execute(select(Blob.sha256, func.count()).group_by(Blob.sha256)
+                                 .having(func.count() > 1)).all())
+    for offset in range(0, len(order), 32):
+        if stopped():
+            return
+        batch = order[offset:offset + 32]
+        assets = {project: [] for _, project in batch}
+        # Do not keep a database connection while compressing files.
         with SessionLocal() as db:
-            rows = db.execute(select(Job.id, Job.problem_id, Job.kind, Job.result["package"])
-                .where(Job.id > cursor, Job.kind.in_(["package", "render"]), Job.status == "completed")
-                .order_by(Job.id).limit(250)).all()
-        if not rows:
-            break
-        for ident, project, kind, artifact in rows:
-            cursor = ident
-            if project in busy or not re.fullmatch("[a-f0-9]{32}", ident):
+            for project, digest, size in db.execute(select(Blob.problem_id, Blob.sha256, Blob.size)
+                                                     .where(Blob.problem_id.in_(list(assets)))):
+                if DIGEST.fullmatch(digest):
+                    assets[project].append((Path("blobs", digest[:2], digest), digest, size))
+            jobs = db.execute(select(Job.id, Job.problem_id, Job.kind)
+                .where(Job.problem_id.in_(list(assets)), Job.kind.in_(["package", "render"]),
+                       Job.status == "completed")).all()
+            pending = set(db.scalars(select(Job.problem_id).where(
+                Job.problem_id.in_(list(assets)), Job.status.in_(["queued", "running"]))))
+        for ident, project, kind in jobs:
+            if not re.fullmatch("[a-f0-9]{32}", ident):
                 continue
-            if kind == "package" and isinstance(artifact, dict) and not artifact.get("invalid"):
-                yield Path("packages", ident + ".zip"), artifact.get("sha256", ""), artifact.get("size")
+            if kind == "package":
+                assets[project].append((Path("packages", ident + ".zip"), None, None))
             elif kind == "render":
                 for path in (data / "rendered" / ident).glob("*"):
-                    if path.is_symlink() or path.suffix not in {".pdf", ".html"} or path.stat().st_mtime >= cutoff:
+                    if not path.is_symlink() and path.suffix in {".pdf", ".html"}:
+                        assets[project].append((path.relative_to(data), None, None))
+        for used, project in batch:
+            if project in pending:
+                continue
+            marker = data / ".project-use" / project
+            for relative, digest, size in assets[project]:
+                if stopped():
+                    return
+                if marker.exists() and marker.stat().st_mtime >= cutoff:
+                    break
+                if relative.parts[0] == "blobs" and digest in shared:
+                    shared[digest] -= 1
+                    if shared[digest]:
                         continue
-                    with path.open("rb") as stream:
-                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                    yield path.relative_to(data), digest, path.stat().st_size
-    key = None
-    while True:
-        query = select(Blob.problem_id, Blob.sha256, Blob.size).order_by(Blob.problem_id, Blob.sha256)
-        if key:
-            query = query.where(tuple_(Blob.problem_id, Blob.sha256) > key)
-        with SessionLocal() as db:
-            rows = db.execute(query.limit(2000)).all()
-        if not rows:
-            return
-        for project, digest, size in rows:
-            key = project, digest
-            if project not in busy and digest not in protected and DIGEST.fullmatch(digest):
-                yield Path("blobs", digest[:2], digest), digest, size
+                yield used, project, relative, digest, size
 
 
-def sweep(stopped, *, dry_run=False):
+def sweep(stopped, *, dry_run=False, idle=True, project_id=None):
+    """Optionally archive one project, retaining all other projects' files."""
+    if project_id is not None and not re.fullmatch("[a-f0-9]{32}", project_id):
+        raise ValueError("Invalid archive project")
     settings = get_settings()
     data = settings.data_dir
-    cutoff = time.time() - settings.archive_idle_days * DAY
     if not dry_run and archive_root(data) is None:
         raise ArchiveError("No dedicated Editor archive")
-    total = count = 0
-    counted = set()
-    for relative, digest, size in candidates(data, cutoff):
-        if stopped():
-            break
-        hot = data / relative
-        try:
-            stat = hot.stat()
-        except FileNotFoundError:
-            continue
-        limit = settings.max_upload_bytes if relative.parts[0] == "blobs" else settings.max_archive_bytes
-        if (stat.st_mtime >= cutoff or stat.st_size != size or hot.is_symlink() or size > limit
-                or not isinstance(digest, str) or not DIGEST.fullmatch(digest)):
-            continue
-        if dry_run:
-            if relative in counted:
+    now = time.time()
+    idle_cutoff = now - settings.archive_idle_days * DAY
+    limit = settings.active_file_limit_bytes
+    # A cheap upper bound usually rules out a full walk of the blob tree.
+    used = 0
+    if project_id is None and getattr(shutil.disk_usage(data), "used", limit) >= limit:
+        used = active_bytes(data, stopped)
+    excess = max(0, used - limit)
+    reclaimed = total = count = 0
+    current = None
+    cutoff = now - READ_GRACE if excess or project_id else idle_cutoff
+    if (idle or excess or project_id) and not stopped():
+        for last_use, project, relative, digest, size in candidates(data, cutoff, stopped, project_id):
+            if stopped():
+                break
+            if project != current:
+                current = project
+                pressure = project_id is not None or reclaimed < excess
+                if not pressure and (not idle or last_use >= idle_cutoff):
+                    break
+            eligible_before = cutoff if pressure else idle_cutoff
+            hot = data / relative
+            try:
+                info = hot.lstat()
+            except FileNotFoundError:
                 continue
-            counted.add(relative)
-        if dry_run or evict(data, relative, cutoff, digest, size):
-            total += size
-            count += 1
-    return {"files": count, "bytes": total, "dry_run": dry_run}
+            if not stat.S_ISREG(info.st_mode) or info.st_mtime >= eligible_before:
+                continue
+            maximum = settings.max_upload_bytes if relative.parts[0] == "blobs" else settings.max_archive_bytes
+            if info.st_size > maximum:
+                continue
+            if relative.parts[0] == "packages":
+                # Fetch only eligible ZIPs. PostgreSQL JSON operators reject
+                # escaped NULs in unrelated historical compiler output.
+                with SessionLocal() as db:
+                    result = db.scalar(select(Job.result).where(Job.id == relative.stem))
+                item = result.get("package") if isinstance(result, dict) else None
+                if not isinstance(item, dict) or item.get("invalid"):
+                    continue
+                digest, size = item.get("sha256"), item.get("size")
+            elif relative.parts[0] == "rendered":
+                with hot.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                size = info.st_size
+            if size != info.st_size or not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+                continue
+            if dry_run or evict(data, relative, eligible_before, digest, size):
+                reclaimed += info.st_blocks * 512
+                total += size
+                count += 1
+    return {"files": count, "bytes": total, "dry_run": dry_run,
+            "excess_bytes": excess, "reclaimed_bytes": reclaimed,
+            "remaining_excess_bytes": max(0, excess - reclaimed)}
 
 
 def run(stop, drain, idle):
-    deadline = 0
+    check_at = idle_at = 0
     while not stop.wait(5):
-        if drain.is_set() or time.monotonic() < deadline:
+        if drain.is_set() or time.monotonic() < check_at:
             continue
         if not (get_settings().data_dir / ".archive-uuid").exists():
             continue
         idle.clear()
         try:
             if not drain.is_set():
-                LOG.info("Archive sweep %s", sweep(lambda: stop.is_set() or drain.is_set()))
-                deadline = time.monotonic() + DAY
+                daily = time.monotonic() >= idle_at
+                result = sweep(lambda: stop.is_set() or drain.is_set(), idle=daily)
+                if result["remaining_excess_bytes"]:
+                    LOG.warning("Editor active files still above limit, retrying: %s", result)
+                elif daily or result["files"]:
+                    LOG.info("Archive sweep %s", result)
+                if daily and not drain.is_set():
+                    idle_at = time.monotonic() + DAY
         except Exception:
             LOG.exception("Editor archive maintenance failed")
-            deadline = time.monotonic() + 900
         finally:
+            check_at = time.monotonic() + CAPACITY_INTERVAL
             idle.set()
 
 

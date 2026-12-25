@@ -64,7 +64,7 @@ def test_sweep_and_parallel_reuse(tier, problem):
         doc.updated_at = 1
         job = Job(kind="package", problem_id=problem, user_id=doc.owner_id, document={},
                   workspace_version=0, revision=0, document_hash="b"*64, status="completed", created_at=1, finished_at=2,
-                  result={"package": {"sha256": hashlib.sha256(package).hexdigest(), "size": len(package)}})
+                  result={"output": "raw\x00bytes", "package": {"sha256": hashlib.sha256(package).hexdigest(), "size": len(package)}})
         db.add(job)
         db.commit()
     hot = blob_path(sha)
@@ -128,3 +128,101 @@ def test_snapshot_and_bad_checksum_preserve_hot_copy(tier):
     with pytest.raises(archive.ArchiveError):
         archive.evict(data, path.relative_to(data), time.time(), sha, 5)
     assert path.exists() and not list(cold.rglob("*.gz"))
+
+
+def test_pressure_evicts_one_whole_lru_problem_and_preserves_shared_files(tier, problem, owner, monkeypatch):
+    data, cold = tier
+    settings = get_settings()
+    assert settings.active_file_limit_bytes == 200 * 1024**3
+    now = int(time.time())
+    with SessionLocal() as db:
+        opened = db.get(Problem, problem)
+        opened.updated_at = now - 8 * archive.DAY
+        lru = Problem(owner_id=opened.owner_id, slug="oldest", document={}, updated_at=now - 6 * archive.DAY)
+        other = Problem(owner_id=opened.owner_id, slug="newer", document={}, updated_at=now - 2 * archive.DAY)
+        db.add_all([lru, other])
+        db.flush()
+        payloads = [b"open", b"first", b"second", b"new", b"shared"]
+        keys = [put_blob(db, project.id, contents)["sha256"] for project, contents in
+                zip([opened, lru, lru, other, lru], payloads)]
+        put_blob(db, other.id, payloads[-1])
+        db.commit()
+    paths = [blob_path(key) for key in keys]
+    for path in paths:
+        age(path)
+    # Opening an existing problem must refresh recency without editing its statement.
+    assert owner.get(f"/api/problems/{problem}").status_code == 200
+    assert (data / ".project-use" / problem).is_file()
+    with SessionLocal() as db:
+        assert db.get(Problem, problem).updated_at == now - 8 * archive.DAY
+    for name in ("work", "imports", "archive", "maintenance"):
+        (data / name).mkdir(exist_ok=True)
+        (data / name / "large").write_bytes(b"x" * 50000)
+    physical = sum(path.stat().st_blocks * 512 for path in paths)
+    assert archive.active_bytes(data, lambda: False) == physical
+    monkeypatch.setattr(settings, "active_file_limit_bytes", physical)
+    assert archive.sweep(lambda: False, idle=False)["files"] == 0
+    monkeypatch.setattr(settings, "active_file_limit_bytes", physical - 1)
+    assert archive.sweep(lambda: False, dry_run=True)["files"] == 2
+    assert all(path.exists() for path in paths)
+    result = archive.sweep(lambda: False, idle=False)
+    assert (result["files"], result["excess_bytes"], result["remaining_excess_bytes"]) == (2, 1, 0)
+    assert [path.exists() for path in paths] == [True, False, False, True, True]
+    assert len(list(cold.rglob("*.gz"))) == 2
+    assert read_blob(keys[1]) == payloads[1]
+    assert archive.sweep(lambda: False, idle=False)["files"] == 0
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_pressure_keeps_jobs_and_recent_restores(tier, problem, state, monkeypatch):
+    data, _ = tier
+    monkeypatch.setattr(get_settings(), "active_file_limit_bytes", 1)
+    with SessionLocal() as db:
+        doc = db.get(Problem, problem)
+        doc.updated_at = 1
+        key = put_blob(db, problem, b"protected")["sha256"]
+        job = Job(kind="verify", problem_id=problem, user_id=doc.owner_id, document={},
+                  workspace_version=0, revision=0, document_hash="b"*64, status=state, created_at=1)
+        db.add(job)
+        db.commit()
+        path = blob_path(key)
+        age(path)
+        assert archive.sweep(lambda: False, idle=False)["remaining_excess_bytes"] > 0
+        assert path.is_file()
+        job.status = "completed"
+        job.finished_at = 2
+        db.commit()
+    assert archive.sweep(lambda: False, idle=False)["files"] == 1
+    assert read_blob(key) == b"protected"
+    assert archive.sweep(lambda: False, idle=False)["files"] == 0
+    assert path.exists()
+
+
+def test_pressure_bypasses_inventory_when_entire_disk_is_below_limit(tier, monkeypatch):
+    monkeypatch.setattr(archive.shutil, "disk_usage", lambda _: type("Usage", (), {"used": 42}))
+    monkeypatch.setattr(archive, "active_bytes", lambda *args: pytest.fail("unnecessary walk"))
+    assert archive.sweep(lambda: False, idle=False)["files"] == 0
+
+
+def test_manual_project_archive_ignores_age_but_not_shared_or_busy_files(tier, problem):
+    data, cold = tier
+    with SessionLocal() as db:
+        selected = db.get(Problem, problem)
+        selected.updated_at = int(time.time()) - archive.DAY
+        other = Problem(owner_id=selected.owner_id, slug="other", document={}, updated_at=1)
+        db.add(other)
+        db.flush()
+        only = put_blob(db, problem, b"only")["sha256"]
+        shared = put_blob(db, problem, b"shared")["sha256"]
+        put_blob(db, other.id, b"shared")
+        excluded = put_blob(db, other.id, b"other")["sha256"]
+        db.commit()
+    paths = [blob_path(key) for key in [only, shared, excluded]]
+    for path in paths:
+        age(path)
+    assert archive.sweep(lambda: False, project_id=problem, dry_run=True)["files"] == 1
+    assert archive.sweep(lambda: False, project_id=problem)["files"] == 1
+    assert [path.exists() for path in paths] == [False, True, True]
+    assert gzip.decompress(next(cold.rglob("*.gz")).read_bytes()) == b"only"
+    assert read_blob(only) == b"only"
+    assert archive.sweep(lambda: False, project_id=problem)["files"] == 0

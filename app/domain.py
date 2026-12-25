@@ -32,6 +32,8 @@ def authorize(db, problem_id, user, write=False, owner=False, allow_deleted=Fals
         require(access, permission)
     from .catalog_migration import migrate_project
     migrate_project(db, problem)
+    from .archive import record_access
+    record_access(problem.id)
     return problem, access
 
 
