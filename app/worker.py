@@ -192,13 +192,11 @@ def main():
     prepared_thread.start()
     archive_idle = threading.Event()
     archive_idle.set()
-    archive_thread = None
-    if (get_settings().data_dir / ".archive-uuid").exists() or (get_settings().data_dir / "archive").is_mount():
-        from .archive import archive_root, run as run_archive
-        archive_root(get_settings().data_dir)
-        archive_thread = threading.Thread(target=run_archive, args=(stop_event, drain_event, archive_idle),
-                                          name="editor-archive", daemon=True)
-        archive_thread.start()
+    from .archive import archive_root, run as run_archive
+    archive_root(get_settings().data_dir)
+    archive_thread = threading.Thread(target=run_archive, args=(stop_event, drain_event, archive_idle),
+                                      name="editor-archive", daemon=True)
+    archive_thread.start()
     try:
         with ThreadPoolExecutor(max_workers=get_settings().worker_concurrency) as pool:
             futures = set()

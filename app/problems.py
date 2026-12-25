@@ -4,6 +4,7 @@ import re
 import tempfile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
+from . import trash
 from .file_limits import file_limit_message
 from fastapi import APIRouter, Depends, Query, Request, Response
 from typing import Literal
@@ -26,6 +27,10 @@ from .prepared_results import pending_preparations
 from .test_line_endings import normalize_test_document
 
 router = APIRouter(prefix="/api/problems", tags=["problems"])
+
+
+router.post("/trash/preview")(trash.preview)
+router.post("/trash/purge")(trash.purge)
 
 
 def problem_json(db, problem, user, context=None):

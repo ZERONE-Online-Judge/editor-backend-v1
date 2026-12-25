@@ -60,6 +60,10 @@ def put_blob_file(db, problem_id, source):
         used = db.scalar(select(func.coalesce(func.sum(Blob.size), 0)).where(Blob.problem_id == problem_id))
         if used + size > get_settings().max_project_bytes:
             fail("project_quota", "문제 자료의 저장 한도에 도달했습니다.", 413)
+        if db.get_bind().dialect.name == "postgresql":
+            # Protect new references through commit, including uploads which
+            # reuse an existing file. Other uploads can share this lock.
+            db.scalar(select(func.pg_advisory_xact_lock_shared(int(sha[:15], 16))))
     target = blob_path(sha)
     target.parent.mkdir(parents=True, exist_ok=True)
     valid = False

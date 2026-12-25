@@ -435,11 +435,15 @@ def run(stop, drain, idle):
     while not stop.wait(5):
         if drain.is_set() or time.monotonic() < check_at:
             continue
-        if not (get_settings().data_dir / ".archive-uuid").exists():
-            continue
         idle.clear()
         try:
-            if not drain.is_set():
+            from .trash_files import collect
+            data = get_settings().data_dir
+            try:
+                collect(data, lambda: stop.is_set() or drain.is_set())
+            except Exception:
+                LOG.exception("Editor trash maintenance failed")
+            if not drain.is_set() and (data / ".archive-uuid").exists():
                 daily = time.monotonic() >= idle_at
                 result = sweep(lambda: stop.is_set() or drain.is_set(), idle=daily)
                 if result["remaining_excess_bytes"]:

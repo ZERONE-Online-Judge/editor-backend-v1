@@ -237,6 +237,14 @@ class Revision(Base):
     created_at: Mapped[int] = mapped_column(default=now)
 
 
+class TrashFile(Base):
+    __tablename__ = "trash_files"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    key: Mapped[str] = mapped_column(String(64))
+    available_at: Mapped[int] = mapped_column(index=True)
+
+
 class Blob(Base):
     __tablename__ = "blobs"
     problem_id: Mapped[str] = mapped_column(ForeignKey("problems.id", ondelete="CASCADE"), primary_key=True)
