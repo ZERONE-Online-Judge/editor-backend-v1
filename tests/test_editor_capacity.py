@@ -119,3 +119,47 @@ def test_case_files_released_before_job_finishes(tmp_path, monkeypatch, interact
         invoke()
     assert not folders[1].exists()
     assert (artifacts / "main").read_bytes() == b"program"
+
+
+def test_shared_workspace_charges_only_unallocated_capacity(monkeypatch, tmp_path):
+    slots = admission.WorkspaceSlots(tmp_path, 48)
+    available = SimpleNamespace(free=348 * admission.GIB)
+    monkeypatch.setattr(admission.shutil, "disk_usage", lambda root: available)
+    assert slots.available() == 48
+    available.free -= 20 * admission.GIB
+    assert slots.available() == 45
+    available.free = admission.DISK_FLOOR + slots.charge
+    assert slots.acquire(timeout=0)
+    assert not slots.acquire(timeout=0)
+    image = tmp_path / ".taskfs" / "task-example" / "backing.ext4"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"data")
+    available.free -= image.stat().st_blocks * 512
+    assert slots.available() == 1
+    slots.release()
+    assert not slots.acquire(timeout=0)
+    available.free = 2 * admission.DISK_FLOOR
+    assert slots.acquire(timeout=0)
+    slots.release()
+
+
+def test_workspace_handoff_rejects_stale_or_extra_files(tmp_path):
+    import runpy
+    import shutil
+    verify = runpy.run_path(str(Path(__file__).parents[1] / "deploy/verify-workspace.py"))["verify"]
+    source, copy = tmp_path / "source", tmp_path / "copy"
+    source.mkdir()
+    copy.mkdir()
+    (copy / ".workspace-uuid").write_text("volume")
+    (source / "blob").write_text("v1")
+    shutil.copy2(source / "blob", copy / "blob")
+    (source / "work").mkdir()
+    (source / "work/temporary").touch()
+    verify(source, copy)
+    (copy / "stale").touch()
+    with pytest.raises(FileNotFoundError):
+        verify(source, copy)
+    (copy / "stale").unlink()
+    (source / "blob").write_text("changed")
+    with pytest.raises(ValueError):
+        verify(source, copy)

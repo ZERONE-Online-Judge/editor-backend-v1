@@ -241,6 +241,7 @@ class Sandbox:
             mark_docker_started(self.root)
             taskfs.open(self.check_cancelled)
             argv.extend([*taskfs.runtime_mounts(), "--workdir=/work", self.resolve_image(image or self.settings.runner_image)])
+            self.check_cancelled()
             process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             deadline = time.monotonic() + config["wall_seconds"] + 15
             first = True
@@ -265,21 +266,21 @@ class Sandbox:
         except subprocess.TimeoutExpired:
             raise SandboxError("격리 감독 프로세스 응답 시간이 초과되었습니다.")
         finally:
+            # Cancellation can race Docker's create request. Finish the CLI
+            # before looking up the owned actor or releasing its volume.
             try:
+                if process is not None and process.poll() is None:
+                    try:
+                        process.communicate(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate(timeout=5)
+            finally:
                 try:
                     taskfs.close()
                 except Exception:
                     block_workspaces(self.settings.work_dir)
                     raise
-            finally:
-                if process:
-                    if process.poll() is None:
-                        process.kill()
-                    try:
-                        process.communicate(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.communicate(timeout=5)
 
     def restore_result(self, folder, result, compile_language):
         result["output"] = base64.b64decode(result.pop("output_base64", ""), validate=True)

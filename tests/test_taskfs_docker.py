@@ -502,3 +502,31 @@ def test_wait_for_confirmed_volume_release_before_detach(direct, monkeypatch):
     monkeypatch.setattr(client, 'inspect', inspect)
     manager.close()
     assert not delayed and 'arena-close' in events
+
+
+@pytest.mark.parametrize("replace_owner", [False, True])
+def test_busy_volume_rechecks_late_actor_and_ownership(direct, monkeypatch, replace_owner):
+    manager, objects, events = direct
+    manager.open()
+    original = client.docker
+    attempts = []
+    actor = manager.value['actor']
+
+    def race(*args, **kwargs):
+        if args[:2] == ('volume', 'rm'):
+            attempts.append(args[-1])
+            if len(attempts) == 1:
+                objects['container', actor] = {'Name': '/' + actor, 'Config': {'Labels': manager.labels}}
+                if replace_owner:
+                    objects['volume', args[-1]]['Labels'] = {}
+                raise client.VolumeBusy('synthetic reference')
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(client, 'docker', race)
+    if replace_owner:
+        with pytest.raises(client.DockerTaskFSError, match="ownership"):
+            manager.close()
+        assert len(attempts) == 1 and 'arena-close' not in events and manager.receipt.exists()
+    else:
+        manager.close()
+        assert len(attempts) == 2 and ('container', actor) not in objects and 'arena-close' in events

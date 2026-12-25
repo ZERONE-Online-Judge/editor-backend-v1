@@ -212,6 +212,15 @@ rollback_release() {
         export "$key=$value"
     done
     api="api-$target_slot" front="frontend-$target_slot"
+    if [[ -f "${workspace:-}" ]]; then
+        # A retained release predating the SSD cutover must not write stale data.
+        [[ $("${compose[@]}" exec -T "$api" cat /data/.workspace-uuid) = "$(cat "$workspace")" ]] || return 1
+        if [[ "$target_worker" != "$old_worker" ]]; then
+            local retained
+            retained=$("${compose[@]}" ps -aq "$target_worker")
+            [[ -n $retained && $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$retained") = zoj-taskfs-pool-2bf54ee20e54af47bd7f7a47 ]] || return 1
+        fi
+    fi
     # An old image must understand the current schema before any route change.
     plan=$("${compose[@]}" run --rm --no-deps "$api" python -m app.deployment)
     read -r before target action <<< "$plan"

@@ -29,6 +29,10 @@ class DockerTaskFSError(RuntimeError):
     pass
 
 
+class VolumeBusy(DockerTaskFSError):
+    """Docker is still retiring a reference to a specifically owned volume."""
+
+
 def require(value, message):
     if not value:
         raise DockerTaskFSError(message)
@@ -83,6 +87,9 @@ def docker(*args, missing=False, timeout=20, helper_error=False):
                      ('no such container', 'no such volume', 'no such object'))
         if missing and absent:
             return None
+        if args[:2] == ('volume', 'rm') and any(message in result.stderr.lower()
+                for message in ('in use', 'resource busy', 'removal is already in progress')):
+            raise VolumeBusy('Docker volume is still in use')
         # Classify the engine error without leaking a path, payload or identifier.
         reason = next((key for key in ("no space left on device", "resource temporarily unavailable",
             "cannot allocate memory", "too many open files", "permission denied", "context deadline exceeded",
@@ -386,7 +393,20 @@ class DockerTaskFilesystem:
     def close(self):
         remove_container(self.value['actor'],self.labels)
         if self._volume() is not None:
-            docker('volume','rm',self.value['volume'])
+            deadline = None
+            while True:
+                try:
+                    docker('volume','rm',self.value['volume'])
+                    break
+                except VolumeBusy:
+                    if deadline is None:
+                        deadline = time.monotonic() + 5
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(.1)
+                    remove_container(self.value['actor'], self.labels)
+                    if self._volume() is None:
+                        break
             # Docker can acknowledge removal before the last volume reference
             # disappears. Check ownership on every retry before closing the loop.
             if self._volume() is not None:

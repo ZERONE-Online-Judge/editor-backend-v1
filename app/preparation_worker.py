@@ -224,8 +224,7 @@ class Worker(socketserver.ThreadingUnixStreamServer):
         if settings.execution_transport != "local" or settings.env == "production":
             raise RuntimeError("Only a separate, credential-free preparation service can run tools")
         if os.environ.get("EDITOR_TASKFS_POOL_UUID"):
-            from .taskfs_docker import check_pool, DISK_BYTES, OPAQUE_EXTRA_BYTES
-            import shutil
+            from .taskfs_docker import check_pool
             settings.work_dir.mkdir(exist_ok=True)
             check_pool(settings.work_dir.resolve(), create=False)
             if not settings.work_dir.parent.is_mount():
@@ -233,9 +232,11 @@ class Worker(socketserver.ThreadingUnixStreamServer):
         recover()
         require_ready(settings.work_dir)
         if os.environ.get("EDITOR_TASKFS_POOL_UUID"):
-            needed = settings.preparation_slots * (DISK_BYTES + OPAQUE_EXTRA_BYTES) + 2 * 1024**3
-            if shutil.disk_usage(settings.work_dir).free < needed:
-                raise RuntimeError("Insufficient dedicated TaskFS capacity")
+            from .admission import WorkspaceSlots
+            self.slots = WorkspaceSlots(settings.work_dir.parent, settings.preparation_slots)
+            LOG.info("Disk permits %s preparation slots at startup", self.slots.available())
+        else:
+            self.slots = threading.BoundedSemaphore(settings.preparation_slots)
         sandbox = Sandbox()
         try:
             for image in (settings.runner_image, settings.render_image):
@@ -248,7 +249,6 @@ class Worker(socketserver.ThreadingUnixStreamServer):
         finally:
             sandbox.close()
         prepare_loop_devices(self.helper, settings.preparation_slots)
-        self.slots = threading.BoundedSemaphore(settings.preparation_slots)
         self.build_slots = threading.BoundedSemaphore(settings.preparation_build_slots)
         self.memory_capacity = settings.preparation_memory_mib * MIB
         self.cache = BuildCache()

@@ -121,6 +121,11 @@ elif [[ -e "$root/data/.archive-uuid" ]]; then
     echo 'Missing Editor archive volume.' >&2
     exit 1
 fi
+workspace="$root/config/workspace.uuid"
+if [[ -f "$workspace" ]]; then
+    [[ "$archive" = zoj-editor-archive && $(cat "$workspace") = "$(docker exec zoj-editor-preparation-tools-1 printenv EDITOR_TASKFS_POOL_UUID)" ]] || exit 1
+    compose+=(-f "$script_dir/compose.workspace.yaml")
+fi
 if [[ -n "$compose_hosts" ]]; then
     printf '%s\n' "$compose_hosts" > "$gateway_backup/sso-hosts.json"
     compose+=(-f "$gateway_backup/sso-hosts.json")
@@ -231,6 +236,9 @@ if not (data / "archive").is_mount():
 archive_root(data)
 '
 fi
+if [[ -f "$workspace" ]]; then
+    [[ $("${compose[@]}" run --rm --no-deps "$api" cat /data/.workspace-uuid) = "$(cat "$workspace")" ]]
+fi
 schema_plan=$("${compose[@]}" run --rm --no-deps "$api" python -m app.deployment)
 read -r schema_before schema_target schema_action <<< "$schema_plan"
 [[ $schema_before =~ ^[a-zA-Z0-9_]+$ && $schema_target =~ ^[a-zA-Z0-9_]+$ && ( $schema_action == current || $schema_action == upgrade ) ]]
@@ -297,6 +305,9 @@ rm -f "$previous"
 trap - EXIT INT TERM
 # The next inactive slot is the rollback release. Leave its API/frontend alive;
 # a later deployment may recycle it only after its own candidate checks succeed.
+if [[ $component == backend && -f "$root/config/workspace.pending" ]]; then
+    source "$script_dir/activate-workspace.sh"
+fi
 rm -f "$previous_history" "$old_traffic" "$compose_snapshot"
 rm -rf -- "$gateway_backup"
 echo "Editor deployed ($slot): backend $backend_sha / frontend $frontend_sha"

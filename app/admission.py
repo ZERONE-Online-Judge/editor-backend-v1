@@ -65,3 +65,47 @@ class ImportBudget:
 
 
 import_budget = ImportBudget()
+
+
+class WorkspaceSlots:
+    """Charge full TaskFS geometry before starting a helper on the shared SSD."""
+
+    def __init__(self, root, slots):
+        from .taskfs_docker import DISK_BYTES, OPAQUE_EXTRA_BYTES
+        self.root = root
+        self.slots = slots
+        self.image = DISK_BYTES
+        self.charge = DISK_BYTES + OPAQUE_EXTRA_BYTES
+        self.condition = threading.Condition()
+        self.active = 0
+
+    def available(self):
+        # Already allocated images are included in df's used bytes. Count back
+        # only their actual blocks, never a sparse size or a future allocation.
+        from stat import S_ISREG
+        allocated = 0
+        if self.active:
+            for image in (self.root / ".taskfs").glob("task-*/backing.ext4"):
+                try:
+                    info = image.lstat()
+                except FileNotFoundError:
+                    continue
+                if S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    allocated += min(self.image, info.st_blocks * 512)
+        usable = shutil.disk_usage(self.root).free + min(allocated, self.active * self.image)
+        return min(self.slots, max(0, (usable - DISK_FLOOR) // self.charge))
+
+    def acquire(self, *, timeout):
+        with self.condition:
+            if self.active >= self.available():
+                self.condition.wait(timeout)
+                return False
+            self.active += 1
+            return True
+
+    def release(self):
+        with self.condition:
+            if self.active <= 0:
+                raise ValueError("No preparation slot held")
+            self.active -= 1
+            self.condition.notify()

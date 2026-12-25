@@ -84,6 +84,24 @@ def file_hash(path):
 ARCHIVE_VOLUME = Path("/var/lib/docker/volumes/zoj-editor-archive/_data")
 
 
+WORKSPACE_VOLUME = Path("/var/lib/docker/volumes/zoj-taskfs-pool-2bf54ee20e54af47bd7f7a47/_data")
+
+
+def workspace_data(root):
+    marker = root / "config/workspace.uuid"
+    if not marker.exists():
+        return root / "data"
+    data = WORKSPACE_VOLUME / "editor-data"
+    expected = marker.read_text().strip()
+    mounts = json.loads(run(["findmnt", "--json", "--mountpoint", str(WORKSPACE_VOLUME),
+                              "--output", "TARGET,UUID"]))["filesystems"]
+    if (marker.is_symlink() or str(uuid.UUID(expected)) != expected or WORKSPACE_VOLUME.is_symlink()
+            or [m["uuid"] for m in mounts] != [expected] or data.is_symlink()
+            or (data / ".workspace-uuid").read_text().strip() != expected):
+        raise RuntimeError("Editor workspace mount changed")
+    return data
+
+
 @contextlib.contextmanager
 def storage_snapshot(data):
     # The archive mover locks the same directory inode across its copy/unlink.
@@ -252,7 +270,7 @@ class Backup:
                 manifest = json.loads(output)
                 if set(manifest["counts"]) != set(TABLES):
                     raise RuntimeError("Database snapshot is missing required Editor tables")
-                data = self.root / "data"
+                data = workspace_data(self.root)
                 validate_blobs(data, manifest, archive=ARCHIVE_VOLUME if (data / ".archive-uuid").exists() else None)
                 # Read the archive catalog before replacing the last staging dump.
                 with temporary.open("rb") as archive:
@@ -277,11 +295,13 @@ class Backup:
         deployment_lock = self.root / "config" / "deploy.lock"
         if not deployment_lock.is_file():
             raise RuntimeError("Editor deployment lock does not exist")
-        with locked(deployment_lock), storage_snapshot(self.root / "data") as archive:
+        with locked(deployment_lock), storage_snapshot(workspace_data(self.root)) as archive:
+            data = workspace_data(self.root)
             metadata = self.export_database()
             metadata.update(format="zoj-editor-backup-v1", started_at=now(), run_id=uuid.uuid4().hex,
                             storage_root=str(self.root), staging_root=str(self.stage))
-            paths = [self.root / "data", self.root / "config", self.root / "certs", self.stage]
+            metadata["data_root"] = str(data)
+            paths = [data, self.root / "config", self.root / "certs", self.stage]
             if archive:
                 paths.append(archive)
                 metadata["archive_root"] = str(archive)
@@ -292,10 +312,10 @@ class Backup:
                 raise RuntimeError("A required backup source is missing")
             # Incomplete restic snapshots never receive the complete tag.
             result = self.restic("backup", "--json", "--host", "zoj-editor", "--tag", PENDING,
-                                 "--exclude", str(self.root / "data" / "imports"),
-                                 "--exclude", str(self.root / "data" / ".archive-locks"),
+                                 "--exclude", str(data / "imports"),
+                                 "--exclude", str(data / ".archive-locks"),
                                  "--exclude", ".restore-*", "--exclude", ".write-*",
-                                 "--exclude", str(self.root / "data" / "work"), *map(str, paths))
+                                 "--exclude", str(data / "work"), *map(str, paths))
             summaries = [json.loads(line) for line in result.decode().splitlines() if line.strip()]
             summary = next((row for row in summaries if row.get("message_type") == "summary"), None)
             if not summary or not re.fullmatch(r"[a-f0-9]{8,64}", summary.get("snapshot_id", "")):
@@ -343,7 +363,14 @@ class Backup:
             expected = json.loads((stage / "database-manifest.json").read_text())
             if manifest["format"] != "zoj-editor-backup-v1" or file_hash(stage / "editor.dump") != manifest["dump_sha256"]:
                 raise RuntimeError("Restored database archive checksum failed")
-            data = target / self.root.relative_to("/") / "data"
+            source = Path(manifest.get("data_root", str(self.root / "data")))
+            if source not in (self.root / "data", WORKSPACE_VOLUME / "editor-data"):
+                raise RuntimeError("Unexpected workspace storage path")
+            data = target / source.relative_to("/")
+            if source.parent == WORKSPACE_VOLUME:
+                marker = target / self.root.relative_to("/") / "config/workspace.uuid"
+                if marker.read_text().strip() != (data / ".workspace-uuid").read_text().strip():
+                    raise RuntimeError("Inconsistent workspace identifiers")
             cold = None
             if "archive_root" in manifest or (data / ".archive-uuid").exists():
                 if manifest.get("archive_root") != str(ARCHIVE_VOLUME):

@@ -1,0 +1,25 @@
+# The API and the worker see only the private data subdirectory on the SSD.
+# The preparation pool, helper control files and sockets remain outside /data.
+x-workspace: &workspace
+  volumes:
+    - type: volume
+      source: editor-workspace
+      target: /data
+      volume:
+        nocopy: true
+        subpath: editor-data
+x-work: &work
+  <<: *workspace
+  environment:
+    EDITOR_WORK_DIR: /data/work
+services:
+  api: *workspace
+  api-blue: *workspace
+  api-green: *workspace
+  worker: *work
+  worker-blue: *work
+  worker-green: *work
+volumes:
+  editor-workspace:
+    name: zoj-taskfs-pool-2bf54ee20e54af47bd7f7a47
+    external: true

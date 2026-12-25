@@ -9,7 +9,9 @@ import subprocess
 from uuid import UUID
 
 ROOT = Path("/srv/zoj-editor")
-DATA = ROOT / "data"
+WORKSPACE = ROOT / "config/workspace.uuid"
+DATA = (Path("/var/lib/docker/volumes/zoj-taskfs-pool-2bf54ee20e54af47bd7f7a47/_data/editor-data")
+        if WORKSPACE.exists() else ROOT / "data")
 COLD = Path("/var/lib/docker/volumes/zoj-editor-archive/_data")
 
 
@@ -31,6 +33,8 @@ def enable(uuid):
         raise SystemExit("Run on the Editor host as root")
     with (ROOT / "config/deploy.lock").open("r") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if WORKSPACE.exists() and (DATA / ".workspace-uuid").read_bytes() != WORKSPACE.read_bytes():
+            raise SystemExit("Wrong workspace identity")
         if COLD.is_symlink() or not COLD.is_mount():
             raise SystemExit("Missing dedicated archive mount")
         record, = json.loads(subprocess.check_output([

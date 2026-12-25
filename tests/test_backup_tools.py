@@ -262,6 +262,37 @@ class RealRestic(BackupSetup, unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "SHA-256"):
             backup.validate_blobs(restored_data, self.manifest, hashes=True, archive=cold)
 
+    def test_workspace_snapshot_excludes_execution_pool_and_rejects_wrong_disk(self):
+        uid = str(backup.uuid.uuid4())
+        disk = self.root / "pool"
+        disk.mkdir()
+        data = disk / "editor-data"
+        (self.tool.root / "data").rename(data)
+        (self.tool.root / "config/workspace.uuid").write_text(uid)
+        (data / ".workspace-uuid").write_text(uid)
+        (disk / "do-not-copy").write_bytes(b"scratch")
+        (data / "work").mkdir()
+        (data / "work/private").write_text("scratch")
+        native = backup.run
+
+        def mounted(args, **kwargs):
+            if args[0] == "findmnt":
+                return json.dumps({"filesystems": [{"uuid": uid}]}).encode()
+            return native(args, **kwargs)
+
+        with patch.object(backup, "WORKSPACE_VOLUME", disk), patch.object(backup, "run", side_effect=mounted), contextlib.redirect_stdout(io.StringIO()):
+            self.tool.backup()
+            (data / ".workspace-uuid").write_text(str(backup.uuid.uuid4()))
+            with self.assertRaisesRegex(RuntimeError, "workspace mount changed"):
+                self.tool.backup()
+        latest = backup.snapshot_latest(self.tool.snapshots())
+        target = self.root / "recovered"
+        self.tool.restic("restore", latest["id"], "--target", str(target), "--verify")
+        recovered = target / data.relative_to("/")
+        self.assertEqual(backup.validate_blobs(recovered, self.manifest, hashes=True), 1)
+        self.assertFalse((recovered / "work").exists())
+        self.assertFalse((recovered.parent / "do-not-copy").exists())
+
     def test_an_unconfirmed_new_snapshot_cannot_replace_the_last_complete_backup(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.tool.backup()
