@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import tempfile
-from threading import BoundedSemaphore
+from .admission import import_budget
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -23,7 +23,6 @@ from .schema import Strict
 from .zoj import PROBLEMS_BRIDGE_PURPOSE, ZOJ_BRIDGE_PURPOSE, bridge_request
 
 router = APIRouter(prefix="/api/imports", tags=["packages"])
-slots = BoundedSemaphore(2)
 
 
 class Workbook(Strict):
@@ -108,16 +107,12 @@ def open_source(db, user, target, origin):
 @router.post("/source")
 def import_source(source: Annotated[Workbook | Contest, Field(discriminator="kind")],
                   user: User = Depends(current_user), db: Session = Depends(session_dependency)):
-    if not slots.acquire(blocking=False):
-        fail("import_busy", "다른 문제 자료를 가져오고 있습니다. 잠시 후 다시 시도하세요.", 429)
-    try:
-        settings = get_settings()
+    settings = get_settings()
+    db.close()
+    with import_budget.reserve(settings):
         directory = settings.data_dir / "imports"
         directory.mkdir(parents=True, exist_ok=True)
-        db.close()
         with tempfile.TemporaryFile(dir=directory) as target:
             origin = download(source, user, target, settings.max_archive_bytes)
             result = open_source(db, user, target, origin)
             return {**result, "source": origin.kind, "reference": origin.reference, "revision": origin.revision}
-    finally:
-        slots.release()

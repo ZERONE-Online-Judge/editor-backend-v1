@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from .config import get_settings
+from .config import MAX_PREPARATION_SLOTS, get_settings
 from .execution_protocol import MAX_WIRE_BYTES, TOOL_KINDS, validate_payload, validate_result
 from .judge_catalog import CATALOG_DIGEST
 from .parallel import memory_budget, MEMORY_BUDGET_BYTES
@@ -36,10 +36,10 @@ MIB = 1024**2
 _LOOP_SETUP = """
 import errno, fcntl, os, sys
 remaining = int(sys.argv[1])
-if not 1 <= remaining <= 14:
+if not 1 <= remaining <= MAX_LOOPS:
     raise ValueError("invalid loop count")
 with open('/dev/loop-control', 'rb+', buffering=0) as ctl:
-    for index in range(64):
+    for index in range(128):
         try:
             fcntl.ioctl(ctl, 0x4C80, index)  # LOOP_CTL_ADD
         except OSError as exc:
@@ -52,12 +52,12 @@ with open('/dev/loop-control', 'rb+', buffering=0) as ctl:
                 break
 if remaining:
     raise RuntimeError("insufficient free loop devices")
-"""
+""".replace("MAX_LOOPS", str(MAX_PREPARATION_SLOTS + 2))
 
 
 def prepare_loop_devices(helper, slots):
     if (not re.fullmatch(r"sha256:[0-9a-f]{64}", helper)
-            or type(slots) is not int or not 1 <= slots <= 12):
+            or type(slots) is not int or not 1 <= slots <= MAX_PREPARATION_SLOTS):
         raise ValueError("invalid preparation bootstrap")
     subprocess.run(["docker", "run", "--rm", "--network=none", "--read-only",
                     "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -223,8 +223,19 @@ class Worker(socketserver.ThreadingUnixStreamServer):
         settings = get_settings()
         if settings.execution_transport != "local" or settings.env == "production":
             raise RuntimeError("Only a separate, credential-free preparation service can run tools")
+        if os.environ.get("EDITOR_TASKFS_POOL_UUID"):
+            from .taskfs_docker import check_pool, DISK_BYTES, OPAQUE_EXTRA_BYTES
+            import shutil
+            settings.work_dir.mkdir(exist_ok=True)
+            check_pool(settings.work_dir.resolve(), create=False)
+            if not settings.work_dir.parent.is_mount():
+                raise RuntimeError("TaskFS storage must be mounted separately")
         recover()
         require_ready(settings.work_dir)
+        if os.environ.get("EDITOR_TASKFS_POOL_UUID"):
+            needed = settings.preparation_slots * (DISK_BYTES + OPAQUE_EXTRA_BYTES) + 2 * 1024**3
+            if shutil.disk_usage(settings.work_dir).free < needed:
+                raise RuntimeError("Insufficient dedicated TaskFS capacity")
         sandbox = Sandbox()
         try:
             for image in (settings.runner_image, settings.render_image):

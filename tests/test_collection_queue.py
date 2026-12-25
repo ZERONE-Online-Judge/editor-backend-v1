@@ -23,10 +23,9 @@ def test_collection_queue_does_not_fill_manual_slots(owner, problem):
                               from_committed_revision=True, collection_batch=True)
             assert db.get(Job, job["id"]).options["collection_batch"]
     expected = set()
-    for _ in range(5):
+    for _ in range(16):
         response = owner.post(f"/api/problems/{problem}/jobs", json=request)
         assert response.status_code == 202, response.text
         expected.add(response.json()["id"])
-    assert owner.post(f"/api/problems/{problem}/jobs", json=request).status_code == 429
-    assert {claim_job().id for _ in range(5)} == expected
+    assert {claim_job().id for _ in range(16)} == expected
     assert claim_job().options["collection_batch"]

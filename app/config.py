@@ -9,11 +9,15 @@ from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+MAX_PREPARATION_SLOTS = 64
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="EDITOR_", env_file=".env", extra="ignore")
     env: str = "development"
     database_url: str = "sqlite:///./data/editor.db"
     data_dir: Path = Path("data")
+    archive_idle_days: int = Field(default=30, ge=2, le=3650)
     work_dir: Path = Path("data/work")
     public_origin: str = "http://localhost:5190"
     core_admin_token: SecretStr | None = None
@@ -30,13 +34,13 @@ class Settings(BaseSettings):
     taskfs_helper_image: str = "zoj-editor-taskfs:v1"
     execution_transport: Literal["local", "agent"] | None = None
     preparation_enabled: bool = False
-    preparation_slots: int = Field(default=4, ge=1, le=12)
-    preparation_build_slots: int = Field(default=1, ge=1, le=2)
-    preparation_memory_mib: int = Field(default=8192, ge=8192, le=16384)
-    worker_concurrency: int = Field(default=2, ge=1, le=32)
+    preparation_slots: int = Field(default=4, ge=1, le=MAX_PREPARATION_SLOTS)
+    preparation_build_slots: int = Field(default=1, ge=1, le=8)
+    preparation_memory_mib: int = Field(default=8192, ge=8192, le=65536)
+    worker_concurrency: int = Field(default=8, ge=1, le=64)
     test_parallelism: int = Field(default=4, ge=1, le=16)
     execution_concurrency: int = Field(default=4, ge=1, le=16)
-    nonjudging_concurrency: int = Field(default=12, ge=1, le=12)
+    preparation_per_job: int = Field(default=16, ge=1, le=MAX_PREPARATION_SLOTS)
     job_timeout_seconds: int = Field(default=1800, ge=1, le=86400)
     stress_max_seconds: int = Field(default=1800, ge=1, le=86400)
     runtime_revision: str = "editor-runtime-0.2.0-icpc"

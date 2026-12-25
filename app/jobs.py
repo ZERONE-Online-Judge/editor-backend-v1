@@ -16,7 +16,7 @@ from .permissions import has, editing, require, job_permission, check_changes, F
 from .domain import authorize, cautions, document_hash, expanded_tests, fail, parse_script, validate_document, workspace
 from .schema import Strict, SourceFile, Info
 from .storage import put_blob
-from .execution_limits import MAX_TESTS_PER_SET, MAX_STRESS_ITERATIONS, MAX_ACTIVE_JOBS_PER_USER, MAX_STRESS_PATTERNS, MAX_STRESS_COUNTEREXAMPLES, MAX_MINIMIZE_ATTEMPTS, MAX_MINIMIZE_SECONDS
+from .execution_limits import MAX_TESTS_PER_SET, MAX_STRESS_ITERATIONS, MAX_QUEUED_JOBS_PER_USER, MAX_STRESS_PATTERNS, MAX_STRESS_COUNTEREXAMPLES, MAX_MINIMIZE_ATTEMPTS, MAX_MINIMIZE_SECONDS
 from .prepared_results import application_json, apply_prepared_results, pending_preparations
 from .invocation_scope import selected_testsets
 from .job_errors import readable_result
@@ -465,12 +465,12 @@ def _create_job(problem_id: str, values: JobRequest, user: User, db: Session, *,
             if row.options == options:
                 return job_json(row, application=db.get(JobApplication, (row.id, user.id)), requester=db.get(User, row.user_id))
     batch = Job.options["collection_batch"].as_boolean().is_(True)
-    limit = 10_000 if collection_batch else MAX_ACTIVE_JOBS_PER_USER
-    active = db.scalar(select(func.count()).select_from(Job).where(
-        Job.user_id == user.id, Job.status.in_(["queued", "running"]),
+    limit = 10_000 if collection_batch else MAX_QUEUED_JOBS_PER_USER
+    queued = db.scalar(select(func.count()).select_from(Job).where(
+        Job.user_id == user.id, Job.status == "queued",
         batch if collection_batch else ~batch))
-    if active >= limit:
-        fail("too_many_jobs", f"동시에 요청할 수 있는 검증 작업은 {limit}개입니다.", 429)
+    if queued >= limit:
+        fail("too_many_jobs", f"대기열에 작업이 {limit}개 있습니다. 일부 작업이 시작되면 다시 요청하세요.", 429)
     for _, content in temporary:
         put_blob(db, problem_id, content)
     row = Job(problem_id=problem_id, user_id=user.id, kind=values.kind, document=doc, document_hash=hash_value,

@@ -8,8 +8,6 @@ _context = local()
 _budgets = {}
 _budget_lock = Lock()
 MEMORY_BUDGET_BYTES = 8192 * 1024**2
-_memory_condition = Condition()
-_memory_used = 0
 
 
 def memory_required(input_bytes, output_bytes, artifact_bytes=0):
@@ -18,31 +16,42 @@ def memory_required(input_bytes, output_bytes, artifact_bytes=0):
     return 6 * (input_bytes + output_bytes + artifact_bytes) + 64 * 1024**2
 
 
-@contextmanager
-def memory_budget(required_bytes, check, *, capacity=None):
-    global _memory_used
-    if capacity is None:
-        capacity = MEMORY_BUDGET_BYTES
-    if type(capacity) is not int or capacity < 1:
-        raise ValueError("Invalid memory capacity")
-    if type(required_bytes) is not int or required_bytes < 0:
-        raise ValueError("Invalid Editor memory reservation")
-    # Preserve valid single-request caps: an oversized estimate runs alone.
-    charge = min(required_bytes, capacity)
-    with _memory_condition:
-        while _memory_used + charge > capacity:
+class MemoryBudget:
+    def __init__(self):
+        self.used = 0
+        self.condition = Condition()
+
+    @contextmanager
+    def reserve(self, required_bytes, check, *, capacity=None):
+        if capacity is None:
+            capacity = MEMORY_BUDGET_BYTES
+        if type(capacity) is not int or capacity < 1:
+            raise ValueError("Invalid memory capacity")
+        if type(required_bytes) is not int or required_bytes < 0:
+            raise ValueError("Invalid Editor memory reservation")
+        # Preserve valid single-request caps: an oversized estimate runs alone.
+        charge = min(required_bytes, capacity)
+        with self.condition:
+            while self.used + charge > capacity:
+                check_stopped()
+                check()
+                self.condition.wait(.1)
             check_stopped()
             check()
-            _memory_condition.wait(.1)
-        check_stopped()
-        check()
-        _memory_used += charge
-    try:
-        yield
-    finally:
-        with _memory_condition:
-            _memory_used -= charge
-            _memory_condition.notify_all()
+            self.used += charge
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.used -= charge
+                self.condition.notify_all()
+
+
+# The outer test window must never wait for a reservation in its own pool.
+# The transport and the raw input/answer buffers have separate lifetimes.
+transfer_budget = MemoryBudget()
+memory_budget = transfer_budget.reserve
+case_buffers = MemoryBudget()
 
 
 class ParallelStopped(RuntimeError):

@@ -139,7 +139,8 @@ def verified_package(problem_id, job_id, user, db):
     if (job.options.get("source_document_hash") or job.document_hash) != document_hash(problem.document) or job.revision != problem.revision:
         fail("stale_package", "문제가 변경되었습니다. 커밋 후 ZOJ 패키지를 다시 만드세요.", 409)
     require_transfer_copy(problem, user, db)
-    path = get_settings().data_dir / "packages" / (job.id + ".zip")
+    from .package_reuse import package_path
+    path = package_path(job)
     if not path.is_file():
         fail("zoj_package_missing", "보관된 패키지를 찾을 수 없습니다. 다시 생성하세요.", 409)
     limit = min(get_settings().max_archive_bytes, MAX_ZOJ_ARCHIVE_BYTES)

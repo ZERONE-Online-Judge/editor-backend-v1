@@ -1,0 +1,25 @@
+# All releases read the same cold files. Only the active worker may evict.
+x-reader: &reader
+  volumes:
+    - type: volume
+      source: editor-archive
+      target: /data/archive
+      read_only: true
+      volume: {nocopy: true}
+x-writer: &writer
+  volumes:
+    - type: volume
+      source: editor-archive
+      target: /data/archive
+      volume: {nocopy: true}
+services:
+  api: *reader
+  api-blue: *reader
+  api-green: *reader
+  worker: *writer
+  worker-blue: *writer
+  worker-green: *writer
+volumes:
+  editor-archive:
+    name: zoj-editor-archive
+    external: true

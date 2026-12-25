@@ -14,7 +14,8 @@ from .file_limits import file_limit_message
 def blob_path(sha):
     if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
         fail("invalid_hash", "잘못된 파일 식별자입니다.")
-    return get_settings().data_dir / "blobs" / sha[:2] / sha
+    from .archive import materialize
+    return materialize(get_settings().data_dir / "blobs" / sha[:2] / sha)
 
 
 def put_blob(db, problem_id, content: bytes):

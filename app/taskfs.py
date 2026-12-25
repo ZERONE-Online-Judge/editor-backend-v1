@@ -109,6 +109,12 @@ def _call(name, *arguments, timeout=15, missing=False):
     return value.stdout.strip()
 
 
+def _mount_ext4(device, root):
+    # Allow the private disk to attach during bursts of concurrent I/O.
+    # On timeout the owner checks actual mount state before cleanup. Never retry.
+    _call('mount', '-t', 'ext4', '-o', 'rw,nodev,nosuid', device, root, timeout=45)
+
+
 def _private_namespace():
     require(os.geteuid() == 0, 'TaskFS needs its trusted privileged supervisor')
     own = os.readlink('/proc/self/ns/mnt')
@@ -193,6 +199,17 @@ class TaskFilesystem:
     def filesystem_uuid(self):
         return self._state.get('filesystem_uuid') if self._state else None
 
+    @contextmanager
+    def _state_gate(self, operation):
+        # The state inode is atomically replaced, so lock the stable, private
+        # directory. Never acquire the allocation gate inside this section.
+        fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, operation)
+            yield
+        finally:
+            os.close(fd)
+
     def _write(self):
         temporary = self.folder / ('.state-' + uuid4().hex + '.tmp')
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -200,7 +217,8 @@ class TaskFilesystem:
             json.dump(self._state, stream, sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, self.state_path)
+        with self._state_gate(fcntl.LOCK_EX):
+            os.replace(temporary, self.state_path)
         _sync(self.folder)
 
     @classmethod
@@ -262,7 +280,7 @@ class TaskFilesystem:
                 require(stat.S_ISBLK(block.st_mode) and os.major(block.st_rdev) == 7, 'Not a loop block device')
                 result._state.update(loop_device=device, loop_rdev=block.st_rdev, stage='attached')
                 result._write();result._loop()
-            _call('mount', '-t', 'ext4', '-o', 'rw,nodev,nosuid', device, result.mount_root)
+            _mount_ext4(device, result.mount_root)
             result._state['stage'] = 'mounted';result._write()
             result.verify()
             for directory, mode in [(result.work, 0o755), (result.box, 0o777),
@@ -290,13 +308,22 @@ class TaskFilesystem:
     def from_state(cls, root, token):
         result = cls(root, token)
         result._folder()
-        info = result.state_path.lstat()
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
-                and info.st_nlink == 1 and info.st_mode & 0o777 == 0o600 and info.st_size <= 4096,
-                'Unsafe taskFS state')
-        descriptor = os.open(result.state_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor) as stream:
-            value = json.loads(stream.read(4097))
+        # A concurrent state replacement can otherwise make lstat see the
+        # previous inode after its link count reached zero. Keep the strict
+        # one-link rule, and check the actual file before reading its bytes.
+        with result._state_gate(fcntl.LOCK_SH):
+            info = result.state_path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and info.st_nlink == 1 and info.st_mode & 0o777 == 0o600 and info.st_size <= 4096,
+                    'Unsafe taskFS state')
+            descriptor = os.open(result.state_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor) as stream:
+                opened = os.fstat(stream.fileno())
+                require(os.path.samestat(info, opened) and opened.st_mode == info.st_mode
+                        and opened.st_uid == info.st_uid and opened.st_nlink == 1
+                        and opened.st_size == info.st_size, 'Changed taskFS state identity')
+                raw = stream.read(4097)
+        value = json.loads(raw)
         required = {'version', 'token', 'size_bytes', 'inode_limit', 'extra_reserved_bytes', 'filesystem_uuid',
                     'image_identity', 'loop_device', 'loop_rdev', 'namespace', 'shm', 'stage'}
         require(isinstance(value, dict) and set(value) == required and value['version'] == 1
@@ -526,7 +553,7 @@ class TaskFilesystem:
                 require(len(rows) == 1 and mount.get('source') == rows[0]['name']
                         and mount.get('uuid') == self.filesystem_uuid and mount.get('fstype') == 'ext4',
                         'Refuse to unmount a changed taskFS path')
-                _call('umount', self.mount_root)
+                _call('umount', self.mount_root, timeout=45)
                 require(self._mount() is None, 'TaskFS mount is still present')
             for mapping in rows:
                 # Re-read exact inode/device association immediately before the

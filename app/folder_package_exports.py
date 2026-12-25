@@ -33,8 +33,6 @@ router = APIRouter(prefix="/api", tags=["folder package exports"])
 logger = logging.getLogger("editor.folder_package_exports")
 ACTIVE = {"queued", "running"}
 MAX_EXPORT_PROBLEMS = 500
-MAX_ACTIVE_EXPORTS = 2
-MAX_ACTIVE_FOLDER_JOBS = 2
 coordinator_idle = threading.Event()
 coordinator_idle.set()
 
@@ -175,8 +173,8 @@ def create_export(folder_id: str, values: ExportOptions, user: User = Depends(cu
     duplicate = next((row for row in active if row.fingerprint == fingerprint), None)
     if duplicate:
         return export_json(duplicate)
-    if len(active) >= MAX_ACTIVE_EXPORTS:
-        fail("too_many_folder_exports", f"폴더 내보내기는 동시에 {MAX_ACTIVE_EXPORTS}개까지 요청할 수 있습니다.", 429)
+    if len(active) >= get_settings().worker_concurrency:
+        fail("too_many_folder_exports", "진행 중인 폴더 내보내기가 많습니다. 잠시 후 다시 시도하세요.", 429)
     row = FolderPackageExport(user_id=user.id, folder_id=root.id, folder_name=root.name,
         include_descendants=values.include_descendants, fingerprint=fingerprint, options=options, items=items)
     db.add(row)
@@ -390,7 +388,7 @@ def advance_export(export_id, user_id, caps, draining):
                     item.update(job_id=cached.id, reused=True, status="ready" if cached.status == "completed" else cached.status,
                         progress=100 if cached.status == "completed" else 0)
                     continue
-                if len(active_children) >= MAX_ACTIVE_FOLDER_JOBS or draining():
+                if len(active_children) >= get_settings().worker_concurrency or draining():
                     break
                 if row.options["verify"] and caps is _CAPABILITIES_NEEDED:
                     needs_caps = True

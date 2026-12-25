@@ -1,0 +1,17 @@
+# Merge with compose.preparation.yaml on a provisioned, dedicated ext4 disk.
+# The volume name and label match the trusted helper's workspace identity.
+services:
+  tools:
+    environment:
+      EDITOR_WORK_DIR: /state/preparation
+      EDITOR_TASKFS_POOL_UUID: ${PREPARATION_POOL_UUID:?Pin the dedicated filesystem UUID}
+volumes:
+  state:
+    name: zoj-taskfs-pool-2bf54ee20e54af47bd7f7a47
+    labels:
+      zoj.taskfs.pool: 2bf54ee20e54af47bd7f7a47e12cbf6f8a52ce90f38a7b91403a7d13b4694c09
+    driver: local
+    driver_opts:
+      type: ext4
+      device: /dev/disk/by-uuid/${PREPARATION_POOL_UUID:?Pin the dedicated filesystem UUID}
+      o: rw,nosuid,nodev,noatime

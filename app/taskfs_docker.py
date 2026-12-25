@@ -83,7 +83,12 @@ def docker(*args, missing=False, timeout=20, helper_error=False):
                      ('no such container', 'no such volume', 'no such object'))
         if missing and absent:
             return None
-        error = DockerTaskFSError('TaskFS Docker command failed: ' + ' '.join(args[:2]))
+        # Classify the engine error without leaking a path, payload or identifier.
+        reason = next((key for key in ("no space left on device", "resource temporarily unavailable",
+            "cannot allocate memory", "too many open files", "permission denied", "context deadline exceeded",
+            "oci runtime create failed", "container name", "no such image", "device or resource busy")
+            if key in result.stderr.lower()), "unclassified")
+        error = DockerTaskFSError(f"TaskFS Docker command failed: {' '.join(args[:2])} ({result.returncode}, {reason})")
         detail = _trusted_helper_error(result.stderr) if helper_error else None
         if detail is not None:
             error.helper_error = detail
@@ -176,6 +181,29 @@ def resolve_helper_image(label):
     return verify_helper_image(item,helper_source_hashes())
 
 
+def pool_name(root):
+    return 'zoj-taskfs-pool-' + hashlib.sha256(str(root).encode()).hexdigest()[:24]
+
+
+def check_pool(root, create=True):
+    """A dedicated deployment must never silently create a root-disk pool."""
+    name = pool_name(root)
+    labels = {LABEL+'pool': hashlib.sha256(str(root).encode()).hexdigest()}
+    device = os.environ.get('EDITOR_TASKFS_POOL_UUID')
+    options = None
+    if device:
+        require(re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', device),
+                'Invalid persistent pool UUID')
+        options = dict(type='ext4', device='/dev/disk/by-uuid/' + device, o='rw,nosuid,nodev,noatime')
+    elif inspect('volume', name) is None and create:
+        docker('volume', 'create', '--driver', 'local',
+               *(part for k, v in labels.items() for part in ('--label', k+'='+v)), name)
+    item = inspect('volume', name)
+    require(item is not None and item.get('Name') == name and item.get('Driver') == 'local'
+            and (item.get('Options') or None) == options, 'Changed taskFS persistent pool')
+    labels_match(item.get('Labels'), labels)
+
+
 class DockerTaskFilesystem:
     def __init__(self, workspace, actor_name, labels, *, pool_root=None, helper_image=None):
         require(not Path(workspace).is_symlink(), 'Unsafe trusted workspace symlink')
@@ -195,7 +223,7 @@ class DockerTaskFilesystem:
             'pool_root': str(Path(pool_root).resolve()) if pool_root is not None else None,
             'helper': 'zoj-taskfs-helper-' + self.token if helper_image else None,
             'helper_image': helper_image,
-            'pool_volume': 'zoj-taskfs-pool-' + hashlib.sha256(str(self.workspace.parent).encode()).hexdigest()[:24]
+            'pool_volume': pool_name(self.workspace.parent)
                            if helper_image else None,
             'ready': None, 'phase': 'intent',
             'helper_sources':helper_source_hashes() if helper_image else None}
@@ -236,7 +264,7 @@ class DockerTaskFilesystem:
                     and all(isinstance(v,str) and re.fullmatch(r'[a-f0-9]{64}',v) for v in sources.values()),
                     'Changed taskFS helper sources')
             require(IMAGE.fullmatch(value['helper_image']) and value['helper'] == 'zoj-taskfs-helper-'+token
-                    and value['pool_volume'] == 'zoj-taskfs-pool-'+hashlib.sha256(str(result.workspace.parent).encode()).hexdigest()[:24],
+                    and value['pool_volume'] == pool_name(result.workspace.parent),
                     'Changed taskFS helper identity')
         else:
             require(value['helper'] is None and value['pool_volume'] is None and value['helper_sources'] is None
@@ -271,15 +299,8 @@ class DockerTaskFilesystem:
                 '--extra-reserved-bytes', str(OPAQUE_EXTRA_BYTES)]
 
     def _pool(self, create=True):
-        name = self.value['pool_volume']
-        labels = {LABEL+'pool': hashlib.sha256(str(self.workspace.parent).encode()).hexdigest()}
-        if inspect('volume',name) is None and create:
-            docker('volume','create','--driver','local',
-                   *(part for k,v in labels.items() for part in ('--label',k+'='+v)), name)
-        item = inspect('volume',name)
-        require(item is not None and item.get('Name') == name and item.get('Driver') == 'local'
-                and not item.get('Options'), 'Changed taskFS persistent pool')
-        labels_match(item.get('Labels'),labels)
+        require(self.value['pool_volume'] == pool_name(self.workspace.parent), 'Changed taskFS pool name')
+        check_pool(self.workspace.parent, create)
 
     def open(self, check=lambda: None):
         check()

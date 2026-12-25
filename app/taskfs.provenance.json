@@ -1,9 +1,11 @@
 {
   "canonical_source": "judge-agent-v1/app/taskfs.py",
-  "sha256": "e13ee3325de569a8ae2de27a7afecf791b85e3a9486993191fd1ef691c34db28",
+  "sha256": "a38b13decea24d2b569e7d40274576cc37c0ee49ede118682909e6bf6ae60d48",
   "shared_semantics": "Per-invocation finite disk4GiB/inodes65536; separate existing RAM tmp128MiB/shm64MiB; strict owned Docker/loop cleanup",
   "base_engine_revision": "ff733869dd70c1b2d67a85a71addf329ad532f79",
-  "delta": "Confirm post-own-detach UUID reuse only after fresh exact-image association absence within the original deadline; retain bounded trusted helper causes",
+  "delta": "Confirm post-own-detach UUID reuse only after fresh exact-image association absence within the original deadline; retain bounded trusted helper causes; serialize receipt readers and replacement, verify opened file identity and allow 45s for ext4 mount operations",
   "previous_engine_revision": "767c6c39fccfe22abb6cca7e7a6368a759101725",
-  "canonical_patch_revision": "e345289b9e7170dcdd3f1ba8e0fe2bec0d422431"
+  "canonical_patch_revision": "e345289b9e7170dcdd3f1ba8e0fe2bec0d422431",
+  "previous_sha256": "e13ee3325de569a8ae2de27a7afecf791b85e3a9486993191fd1ef691c34db28",
+  "delta_owner": "editor-backend-v1"
 }

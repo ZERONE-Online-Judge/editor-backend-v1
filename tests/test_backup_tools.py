@@ -227,6 +227,41 @@ class RealRestic(BackupSetup, unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(b"never-print-this", path.read_bytes())
 
+    def test_snapshot_includes_archived_blobs_and_checks_restored_bytes(self):
+        import gzip
+        data = self.tool.root / "data"
+        archive = self.root / "cold-volume"
+        packed = archive / self.blob.relative_to(data).with_suffix(".gz")
+        packed.parent.mkdir(parents=True)
+        raw = self.blob.read_bytes()
+        packed.write_bytes(gzip.compress(raw))
+        self.blob.unlink()
+        self.assertEqual(backup.validate_blobs(data, self.manifest, archive=archive), 1)
+        uid = str(backup.uuid.uuid4())
+        (data / ".archive-uuid").write_text(uid)
+        (archive / ".editor-volume").write_text(uid)
+        native = backup.run
+
+        def mounted(args, **kwargs):
+            if args[0] == "findmnt":
+                return json.dumps({"filesystems": [{"uuid": uid}]}).encode()
+            return native(args, **kwargs)
+
+        with patch.object(backup, "ARCHIVE_VOLUME", archive), patch.object(backup, "run", side_effect=mounted), contextlib.redirect_stdout(io.StringIO()):
+            self.tool.backup()
+            (data / ".archive-uuid").write_text(str(backup.uuid.uuid4()))
+            with self.assertRaisesRegex(RuntimeError, "mount changed"):
+                self.tool.backup()
+        latest = backup.snapshot_latest(self.tool.snapshots())
+        target = self.root / "recovered"
+        self.tool.restic("restore", latest["id"], "--target", str(target), "--verify")
+        restored_data = target / data.relative_to("/")
+        cold = target / archive.relative_to("/")
+        self.assertEqual(backup.validate_blobs(restored_data, self.manifest, hashes=True, archive=cold), 1)
+        (cold / packed.relative_to(archive)).write_bytes(gzip.compress(b"x"*len(raw)))
+        with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+            backup.validate_blobs(restored_data, self.manifest, hashes=True, archive=cold)
+
     def test_an_unconfirmed_new_snapshot_cannot_replace_the_last_complete_backup(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.tool.backup()
@@ -281,7 +316,7 @@ class RealRestic(BackupSetup, unittest.TestCase):
                 self.assertEqual(calls[1], ["docker", "start", "temporary-container"])
                 self.assertEqual(calls[-1], ["docker", "rm", "-f", "--volumes", "temporary-container"])
                 self.assertTrue(self.blob.exists())
-                self.assertEqual(list((self.tool.state / "restore-drills").iterdir()), [])
+                self.assertEqual(list((self.tool.mount / "restore-drills").iterdir()), [])
 
 
 if __name__ == "__main__":

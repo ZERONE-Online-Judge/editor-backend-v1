@@ -159,8 +159,11 @@ class Sandbox:
         role = kwargs.get("tool_kind")
         weighted = (self.agent_transport is not None and role in TOOL_KINDS
                     and (self.settings.preparation_enabled or self.agent_transport.context.get("tool_batch_protocol") == BATCH_PROTOCOL))
-        concurrency = (self.settings.nonjudging_concurrency if weighted and role != "compile"
-                       else self.settings.execution_concurrency)
+        concurrency = self.settings.execution_concurrency
+        if weighted and self.settings.preparation_enabled:
+            concurrency = self.settings.preparation_slots
+        elif weighted and role != "compile":
+            concurrency = self.settings.preparation_per_job
         with execution_budget(concurrency, self.check_cancelled):
             if not weighted:
                 return self._execute(*args, **kwargs)
@@ -176,6 +179,9 @@ class Sandbox:
             output_bytes = kwargs.get("output_bytes", args[5] if len(args) > 5 else 1048576)
             language = kwargs.get("compile_language")
             artifact_bytes = compiler_artifact_budget(language) if language is not None else 32 * 1024**2
+            # The isolated verifier cannot export artifacts on plain runs.
+            if self.settings.preparation_enabled and not language and role != "render":
+                artifact_bytes = 0
             required = memory_required(input_bytes, output_bytes, artifact_bytes)
             with memory_budget(required, self.check_cancelled):
                 return self._execute(*args, **kwargs)

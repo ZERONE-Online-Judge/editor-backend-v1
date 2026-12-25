@@ -113,6 +113,14 @@ export EDITOR_FRONTEND_IMAGE="zoj-editor-frontend:$frontend_sha"
 export EDITOR_BACKEND_SHA="$backend_sha" EDITOR_FRONTEND_SHA="$frontend_sha"
 export EDITOR_LEGACY_API_IMAGE="$old_backend"
 compose=(docker compose --project-name zoj-editor --project-directory "$backend_repo/deploy" --env-file "$env_file" -f "$compose_snapshot")
+archive=$(docker volume ls --filter label=zoj.editor.archive --format '{{.Name}}')
+if [[ -n "$archive" ]]; then
+    [[ "$archive" = zoj-editor-archive ]] || exit 1
+    compose+=(-f "$script_dir/compose.archive.yaml")
+elif [[ -e "$root/data/.archive-uuid" ]]; then
+    echo 'Missing Editor archive volume.' >&2
+    exit 1
+fi
 if [[ -n "$compose_hosts" ]]; then
     printf '%s\n' "$compose_hosts" > "$gateway_backup/sso-hosts.json"
     compose+=(-f "$gateway_backup/sso-hosts.json")
@@ -189,6 +197,12 @@ if docker container inspect zoj-editor-preparation-tools-1 >/dev/null 2>&1; then
         echo 'Preparation service is not ready.' >&2; exit 1;
     }
     export EDITOR_PREPARATION_ENABLED=true
+    # Report and use the installed broker's settings. API never mounts its socket.
+    for key in EDITOR_PREPARATION_SLOTS EDITOR_PREPARATION_BUILD_SLOTS; do
+        value=$(docker exec zoj-editor-preparation-tools-1 printenv "$key")
+        [[ $value =~ ^[1-9][0-9]?$ ]] || exit 1
+        export "$key=$value"
+    done
 fi
 "${compose[@]}" config --quiet
 "${compose[@]}" build "$api" "$front"
@@ -207,6 +221,15 @@ if [[ $component == backend ]]; then
     # Do not block a UI fix on an unavailable authentication or judging service.
     "${compose[@]}" run --rm --no-deps "$api" python -m app.auth_preflight
     "${compose[@]}" run --rm --no-deps "$api" python -m app.execution_preflight
+fi
+if [[ -n "$archive" ]]; then
+    "${compose[@]}" run --rm --no-deps "$api" python -c '
+from app.archive import archive_root, get_settings
+data = get_settings().data_dir
+if not (data / "archive").is_mount():
+    raise RuntimeError("Missing archive mount")
+archive_root(data)
+'
 fi
 schema_plan=$("${compose[@]}" run --rm --no-deps "$api" python -m app.deployment)
 read -r schema_before schema_target schema_action <<< "$schema_plan"

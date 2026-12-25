@@ -156,7 +156,7 @@ def test_reference_byte_capacity_splits_before_blob_zip_or_result_copies(problem
     monkeypatch.setattr(parallel,'memory_required',lambda inputs,outputs:outputs//(128*1024**2)*600)
     original=p.blob
     def blob(content):
-        assert parallel._memory_used==600
+        assert parallel.transfer_budget.used==600
         return original(content)
     p.blob=blob
     calls=[]
@@ -167,4 +167,4 @@ def test_reference_byte_capacity_splits_before_blob_zip_or_result_copies(problem
     with ordered_work(lambda value:reference.run(p,'main.cpp',str(value).encode()),range(4),4) as results:
         assert [value[1]['output'] for value in results]==[b'0',b'1',b'2',b'3']
     assert calls==[(1,False)]*4
-    assert parallel._memory_used==0
+    assert parallel.transfer_budget.used==0

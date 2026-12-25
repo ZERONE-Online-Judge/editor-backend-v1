@@ -204,7 +204,7 @@ DB 비밀번호와 세션 키는 무작위 값이어야 하며 중앙 인증 연
 ## 실행 자원과 데이터
 
 한 테스트 실행은 CPU 1개와 별도 메모리/프로세스/출력/경과 시간 한도를
-사용합니다. 워커 동시 작업 기본값은 2개이며, 동시 실행과 메모리 예약을 별도로 제한합니다.
+사용합니다. 워커 동시 작업 기본값은 8개이며, 동시 실행과 메모리 예약을 별도로 제한합니다.
 Docker 소켓은 호스트 제어 권한이 있으므로 전용 준비 컨트롤러에만 연결합니다.
 컨테이너는 호스트 커널을 공유합니다.
 
@@ -269,9 +269,9 @@ API에는 이 소켓도 연결하지 않습니다. 컴파일과 사용자 코드
 
 - `PREPARATION_IMAGE`, `PREPARATION_RUNNER`, `PREPARATION_RENDERER`, `PREPARATION_HELPER`에는 각 이미지 ID를 지정합니다.
 - `DOCKER_GID`는 호스트 Docker 소켓의 그룹 번호입니다.
-- `PREPARATION_SLOTS`로 동시 실행 수를 1~12개로 제한합니다. 기본값은 4입니다.
-- `PREPARATION_BUILD_SLOTS`는 이 중 컴파일에 쓸 수 있는 슬롯 수입니다. 기본값은 1이며, 최대 2개입니다. 동일한 빌드는 한 번만 수행합니다.
-- `PREPARATION_MEMORY_MIB`는 준비 작업 전체의 메모리 예약 상한입니다. 기본값은 8192이며, 최대 16384입니다. 큰 파일은 예약량에 따라 동시 실행 수가 줄어듭니다. 일반 워커의 전송 버퍼와 실제 채점의 한도는 별도로 관리합니다.
+- `PREPARATION_SLOTS`로 동시 실행 수를 1~64개로 제한합니다. 기본값은 4입니다.
+- `PREPARATION_BUILD_SLOTS`는 이 중 컴파일에 쓸 수 있는 슬롯 수입니다. 기본값은 1이며, 최대 8개입니다. 동일한 빌드는 한 번만 수행합니다.
+- `PREPARATION_MEMORY_MIB`는 준비 작업 전체의 메모리 예약 상한입니다. 기본값은 8192이며, 최대 65536입니다. 큰 파일은 예약량에 따라 동시 실행 수가 줄어듭니다. 일반 워커의 전송 버퍼와 실제 채점의 한도는 별도로 관리합니다.
 - `PREPARATION_CONTROLLER_MEMORY`와 `PREPARATION_CONTROLLER_CPUS`는 준비 컨트롤러 컨테이너 자체의 상한입니다. 기본값은 6g와 2입니다.
 
 `docker compose -f deploy/compose.preparation.yaml up -d --pull never --wait`로 컨트롤러를 먼저 시작합니다.
@@ -294,3 +294,56 @@ coordinator selects both tested commits in one cutover, retaining the normal
 deployment lock, connection drain, worker handoff, health checks and rollback.
 If either main branch has moved, the superseded release is skipped. Ordinary
 push deployments continue to update one component at a time.
+
+### 공용 준비 풀과 작업 대기열
+
+일반 작업과 수집 검증은 동일한 정규 워커와 같은 소켓을 쓴다. 수집 검증은
+일반 작업이 대기 중이면 뒤로 밀린다. 같은 우선순위의 작업은 실행 슬롯이
+적은 계정부터 배정한다. 사용자당 대기열 한도는 1,000건이다. 실행 중인
+작업은 대기 건수에 포함하지 않는다. `EDITOR_WORKER_CONCURRENCY`가 작업
+수를, `EDITOR_PREPARATION_PER_JOB`이 작업 하나의 자료 준비 병렬도를 정한다.
+CPU와 I/O 부하가 지속되거나 가용 메모리 8GiB, 저장 공간 12GiB를 확보할 수 없으면
+새 작업의 배정을 늦춘다. 준비 슬롯을 늘려도 풀이별 채점 자원 제한은 유지된다.
+
+전용 디스크를 사용하는 서버는 마운트되지 않은 전용 ext4 파일시스템 UUID를
+`PREPARATION_POOL_UUID`로 지정한다. 다른 서비스가 사용 중인 파일시스템은
+지정하지 않는다. `compose.preparation.yaml`과 `compose.preparation.disk.yaml`을
+순서대로 병합한다. 컨트롤러와 각 격리 헬퍼가 같은 영속 볼륨을 검증한다.
+필요한 공간은 슬롯당 7GiB와 복구용 2GiB다. 기존 풀에 남은 작업이 없고
+워커가 배정을 중단한 상태에서만 교체한다. 컨트롤러 교체 후 백엔드 배포 시
+실제 컨트롤러의 준비·빌드 슬롯을 읽어 API와 워커에 공통 적용한다.
+
+### 에디터 자료 장기 보관
+
+신규 디스크를 연결하기 전에는 이동하지 않는다. `python -m app.archive`는
+워커에서 실행하는 읽기 전용 예상치 조회 명령이다. 최근에 수정한 프로젝트,
+작업 사본, 대기·실행 중인 작업과 최근 실행한 프로젝트의 자료는 보존한다.
+같은 SHA-256을 공유하는 프로젝트 중 하나라도 활성 상태면 해당 파일은 남긴다.
+기본 유휴 기간은 30일이고 `EDITOR_ARCHIVE_IDLE_DAYS`로 변경할 수 있다.
+
+1. 빈 ext4 전용 디스크의 UUID를 확인하고 아래 명령으로 외부 볼륨을 만든다.
+   기존 작업·백업 디스크와 분리하고 Docker의 데이터 경로는
+   `/var/lib/docker`를 사용한다.
+   ```sh
+   docker volume create --driver local --label zoj.editor.archive="$UUID" \
+     --opt type=ext4 --opt device="/dev/disk/by-uuid/$UUID" \
+     --opt o=rw,nosuid,nodev,noexec,noatime zoj-editor-archive
+   ```
+2. 백엔드를 배포하면 `compose.archive.yaml`이 병합된다. Docker가 볼륨을
+   직접 마운트한다. API는 읽기 전용이며 워커만 보관본을 쓴다. 배포된
+   백업 도구의 보관 지원과 `python -m app.archive` 예상치를 확인한다.
+3. 호스트에서 `sudo python3 deploy/enable-archive.py <UUID>`를 한 번 실행한다.
+   이 도구는 파일시스템을 생성하지 않는다. API와 워커에서
+   `python -c 'from app.archive import archive_root, get_settings; print(archive_root(get_settings().data_dir))'`
+   결과가 `/data/archive`인지 확인하고 백업과 복원 점검 결과를 확인한다.
+   보관을 시작하면 이전의 보관 미지원 버전으로 되돌리기 전에 전체 복원이 필요하다.
+
+매일 유휴 파일과 렌더링 결과를 gzip으로 압축한다. 이미 압축된 패키지 ZIP은
+바이트를 그대로 보관한다. 저장과 복원 시 SHA-256을 확인하고 원자적으로
+교체한다. 첫 읽기에서 필요한 파일만 SSD에 복원한다. 보관본은 남아 있고
+오래 쓰지 않은 복원 파일은 다음 정리 때 다시 비운다. 보관 디스크를 제거할 때는
+먼저 용량과 백업을 확인하고 전부 복원해야 한다. 마커만 삭제하면 안 된다.
+
+Restic은 데이터 디렉터리와 외부 보관 볼륨를 함께 백업한다. 백업 중에는
+파일을 이동하지 않는다. 복원 점검은 백업 디스크의 `restore-drills`에서
+수행한다. 백업 디스크에는 저장소와 복원본 한 벌이 들어갈 여유가 필요하다.

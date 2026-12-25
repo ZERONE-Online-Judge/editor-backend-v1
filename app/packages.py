@@ -428,7 +428,8 @@ def download_package(problem_id: str, job_id: str, user: User = Depends(current_
     job = db.get(Job, job_id)
     if not job or job.problem_id != problem_id or job.kind != "package" or job.status != "completed" or not job.result.get("package"):
         fail("not_found", "완료된 패키지를 찾을 수 없습니다.", 404)
-    path = get_settings().data_dir / "packages" / (job.id + ".zip")
+    from .package_reuse import package_path
+    path = package_path(job)
     artifact = copy.deepcopy(job.result["package"])
     filename = artifact["filename"]
     ident = job.id
@@ -454,7 +455,8 @@ def rendered_file(problem_id: str, job_id: str, language: str, format: str, user
     job = db.get(Job, job_id)
     if not job or job.problem_id != problem_id or job.kind != "render" or job.status != "completed" or language not in job.document["statements"] or format not in {"html", "pdf"}:
         fail("not_found", "렌더링 결과를 찾을 수 없습니다.", 404)
-    path = get_settings().data_dir / "rendered" / job.id / (safe_name(language) + "." + format)
+    from .archive import materialize
+    path = materialize(get_settings().data_dir / "rendered" / job.id / (safe_name(language) + "." + format))
     db.close()
     if not path.is_file():
         fail("not_found", "렌더링에 실패한 파일입니다.", 404)

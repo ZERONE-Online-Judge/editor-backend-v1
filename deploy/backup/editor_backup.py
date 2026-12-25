@@ -5,6 +5,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import hashlib
+import gzip
 import json
 import os
 from pathlib import Path
@@ -80,7 +81,32 @@ def file_hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def validate_blobs(data, manifest, *, hashes=False):
+ARCHIVE_VOLUME = Path("/var/lib/docker/volumes/zoj-editor-archive/_data")
+
+
+@contextlib.contextmanager
+def storage_snapshot(data):
+    # The archive mover locks the same directory inode across its copy/unlink.
+    fd = os.open(data, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        marker = data / ".archive-uuid"
+        if marker.exists():
+            root = ARCHIVE_VOLUME
+            expected = marker.read_text().strip()
+            info = json.loads(run(["findmnt", "--json", "--mountpoint", str(root), "--output", "TARGET,UUID"]))
+            if (str(uuid.UUID(expected)) != expected or marker.is_symlink() or root.is_symlink() or
+                    [fs.get("uuid") for fs in info["filesystems"]] != [expected] or
+                    (root / ".editor-volume").read_text().strip() != expected):
+                raise RuntimeError("Editor archive mount changed")
+            yield root
+        else:
+            yield None
+    finally:
+        os.close(fd)
+
+
+def validate_blobs(data, manifest, *, hashes=False, archive=None):
     seen = set()
     for blob in manifest["blobs"]:
         sha, size = blob["sha256"], blob["size"]
@@ -90,6 +116,29 @@ def validate_blobs(data, manifest, *, hashes=False):
             raise RuntimeError("Duplicate blob reference in database manifest")
         seen.add(sha)
         path = Path(data) / "blobs" / sha[:2] / sha
+        if archive and not path.exists() and not path.is_symlink():
+            cold = archive / "blobs" / sha[:2] / (sha + ".gz")
+            if cold.is_file() and not cold.is_symlink():
+                # Fast snapshots inspect gzip ISIZE. Full restore drills
+                # decompress the complete stream and check the DB digest.
+                with cold.open("rb") as stream:
+                    if stream.read(2) != b"\x1f\x8b":
+                        raise RuntimeError("Invalid compressed problem file")
+                    stream.seek(-4, os.SEEK_END)
+                    if int.from_bytes(stream.read(4), "little") != size:
+                        raise RuntimeError("Compressed problem file has the wrong size")
+                if hashes:
+                    checksum = hashlib.sha256()
+                    length = 0
+                    with gzip.open(cold, "rb") as stream:
+                        while block := stream.read(1024 * 1024):
+                            length += len(block)
+                            if length > size:
+                                raise RuntimeError("Oversized archived problem file")
+                            checksum.update(block)
+                    if checksum.hexdigest() != sha:
+                        raise RuntimeError("Archived problem SHA-256 mismatch")
+                continue
         if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
             raise RuntimeError("A database-referenced problem file is missing or has the wrong size")
         if hashes and file_hash(path) != sha:
@@ -203,7 +252,8 @@ class Backup:
                 manifest = json.loads(output)
                 if set(manifest["counts"]) != set(TABLES):
                     raise RuntimeError("Database snapshot is missing required Editor tables")
-                validate_blobs(self.root / "data", manifest)
+                data = self.root / "data"
+                validate_blobs(data, manifest, archive=ARCHIVE_VOLUME if (data / ".archive-uuid").exists() else None)
                 # Read the archive catalog before replacing the last staging dump.
                 with temporary.open("rb") as archive:
                     run(["docker", "exec", "-i", database, "pg_restore", "--list"], stdin=archive, timeout=120)
@@ -227,12 +277,15 @@ class Backup:
         deployment_lock = self.root / "config" / "deploy.lock"
         if not deployment_lock.is_file():
             raise RuntimeError("Editor deployment lock does not exist")
-        with locked(deployment_lock):
+        with locked(deployment_lock), storage_snapshot(self.root / "data") as archive:
             metadata = self.export_database()
             metadata.update(format="zoj-editor-backup-v1", started_at=now(), run_id=uuid.uuid4().hex,
                             storage_root=str(self.root), staging_root=str(self.stage))
-            atomic_json(self.stage / "backup-manifest.json", metadata)
             paths = [self.root / "data", self.root / "config", self.root / "certs", self.stage]
+            if archive:
+                paths.append(archive)
+                metadata["archive_root"] = str(archive)
+            atomic_json(self.stage / "backup-manifest.json", metadata)
             paths += [Path(self.config.get("program_dir", "/usr/local/lib/zoj-editor-backup")),
                       Path(self.config.get("config_file", str(DEFAULT_CONFIG)))]
             if any(not path.exists() for path in paths):
@@ -240,6 +293,8 @@ class Backup:
             # Incomplete restic snapshots never receive the complete tag.
             result = self.restic("backup", "--json", "--host", "zoj-editor", "--tag", PENDING,
                                  "--exclude", str(self.root / "data" / "imports"),
+                                 "--exclude", str(self.root / "data" / ".archive-locks"),
+                                 "--exclude", ".restore-*", "--exclude", ".write-*",
                                  "--exclude", str(self.root / "data" / "work"), *map(str, paths))
             summaries = [json.loads(line) for line in result.decode().splitlines() if line.strip()]
             summary = next((row for row in summaries if row.get("message_type") == "summary"), None)
@@ -270,7 +325,15 @@ class Backup:
     def drill(self):
         self.guard()
         latest = snapshot_latest(self.snapshots())
-        directory = self.state / "restore-drills"
+        # Scratch stays outside the repository. Never fill the system
+        # partition restoring an increasingly large cold store.
+        directory = self.mount / "restore-drills"
+        if directory.is_symlink():
+            raise RuntimeError("Invalid restore scratch directory")
+        needed = latest.get("summary", {}).get("total_bytes_processed", 0)
+        usage = shutil.disk_usage(self.mount)
+        if usage.free < needed + max(2 * 1024**3, usage.total // 20):
+            raise RuntimeError("Insufficient backup disk space for a restore drill")
         directory.mkdir(mode=0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="drill-", dir=directory) as scratch:
             target = Path(scratch)
@@ -280,7 +343,15 @@ class Backup:
             expected = json.loads((stage / "database-manifest.json").read_text())
             if manifest["format"] != "zoj-editor-backup-v1" or file_hash(stage / "editor.dump") != manifest["dump_sha256"]:
                 raise RuntimeError("Restored database archive checksum failed")
-            count = validate_blobs(target / self.root.relative_to("/") / "data", expected, hashes=True)
+            data = target / self.root.relative_to("/") / "data"
+            cold = None
+            if "archive_root" in manifest or (data / ".archive-uuid").exists():
+                if manifest.get("archive_root") != str(ARCHIVE_VOLUME):
+                    raise RuntimeError("Unexpected archived storage path")
+                cold = target / ARCHIVE_VOLUME.relative_to("/")
+                if (cold / ".editor-volume").read_bytes() != (data / ".archive-uuid").read_bytes():
+                    raise RuntimeError("Inconsistent archive identifiers")
+            count = validate_blobs(data, expected, hashes=True, archive=cold)
             name = "zoj-editor-restore-drill-" + uuid.uuid4().hex[:12]
             # No port or network; no live database/file paths are mounted.
             container = run([

@@ -11,7 +11,8 @@ from .db import Job, JobDiscard
 
 
 def package_path(job):
-    return get_settings().data_dir / "packages" / ((job if isinstance(job, str) else job.id) + ".zip")
+    from .archive import materialize
+    return materialize(get_settings().data_dir / "packages" / ((job if isinstance(job, str) else job.id) + ".zip"))
 
 
 def artifact_present_summary(job_id, artifact):

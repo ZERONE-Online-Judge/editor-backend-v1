@@ -1,0 +1,89 @@
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from app import admission, taskfs_docker as controller
+from app.config import get_settings
+from app.db import Job, Problem, SessionLocal, User
+from app.execution_limits import public_limits
+from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
+from app.worker import claim_job
+
+
+def test_account_priority_for_next_slot(problem):
+    with SessionLocal() as db:
+        first = db.get(Problem, problem).owner_id
+        second = User(email="second@example.invalid", handle="second", display_name="two")
+        db.add(second)
+        db.flush()
+        for number, account in enumerate([first, first, second.id]):
+            db.add(Job(problem_id=problem, user_id=account, kind="verify", document={},
+                       workspace_version=0, revision=0, document_hash="c"*64, created_at=number,
+                       options=dict(catalog_id=CATALOG_ID, catalog_digest=CATALOG_DIGEST)))
+        db.commit()
+    assert [claim_job().user_id for _ in range(3)] == [first, second.id, first]
+
+
+def test_installed_preparation_slots_have_distinct_scope(monkeypatch):
+    settings = get_settings()
+    for key, value in dict(worker_concurrency=16, preparation_slots=48, preparation_enabled=True,
+                           preparation_build_slots=4).items():
+        monkeypatch.setattr(settings, key, value)
+    limits = public_limits(settings)
+    assert limits["worker_concurrency"] == 16
+    assert limits["preparation_slots"] == 48
+    assert limits["preparation_build_slots"] == 4
+    assert "active_jobs_per_user" not in limits
+    assert limits["queued_jobs_per_user"] >= 16
+    monkeypatch.setattr(settings, "preparation_enabled", False)
+    assert public_limits(settings)["preparation_slots"] == 0
+
+
+def test_pressure_pauses_new_claims_and_import_reservations_are_released(monkeypatch):
+    from fastapi import HTTPException
+    settings = SimpleNamespace(env="production", data_dir=Path("/data"),
+                               max_archive_bytes=2*admission.GIB, max_project_bytes=8*admission.GIB)
+    usage = SimpleNamespace(free=45*admission.GIB)
+    monkeypatch.setattr(admission.shutil, "disk_usage", lambda _path: usage)
+    monkeypatch.setattr(admission, "saturated", lambda resource, limit: False)
+    monkeypatch.setattr(admission, "memory_available", lambda: admission.RAM_FLOOR)
+    assert admission.can_start(settings, 7)
+    budget = admission.ImportBudget()
+    with budget.reserve(settings), budget.reserve(settings), budget.reserve(settings):
+        with pytest.raises(HTTPException) as error, budget.reserve(settings, timeout=0):
+            pytest.fail()
+        assert error.value.status_code == 503
+    assert budget.reserved == 0
+    monkeypatch.setattr(admission, "saturated", lambda resource, limit: resource == "cpu")
+    assert not admission.can_start(settings, 1)
+    usage.free = 1
+    assert not admission.can_start(settings, 0)
+
+
+def test_explicit_pool_requires_exact_volume_and_never_creates_a_fallback(monkeypatch):
+    root = Path("/state/preparation")
+    digest = hashlib.sha256(str(root).encode()).hexdigest()
+    uuid = str(uuid4())
+    monkeypatch.setenv("EDITOR_TASKFS_POOL_UUID", uuid)
+    monkeypatch.setattr(controller, "docker", lambda *args: pytest.fail("unexpected mutation"))
+    options = dict(type="ext4", device="/dev/disk/by-uuid/"+uuid, o="rw,nosuid,nodev,noatime")
+    item = dict(Name="zoj-taskfs-pool-"+digest[:24], Driver="local", Labels={"zoj.taskfs.pool":digest},
+                Options=options)
+    manifest = (Path(__file__).parents[1]/"deploy/compose.preparation.disk.yaml").read_text()
+    assert item["Name"] in manifest and digest in manifest
+    monkeypatch.setattr(controller, "inspect", lambda kind, name: item)
+    controller.check_pool(root)
+    for item in (dict(item, Options=None), dict(item, Options=dict(options, device="/dev/sda")), None):
+        with pytest.raises(controller.DockerTaskFSError):
+            controller.check_pool(root)
+
+
+def test_engine_error_never_includes_raw_stderr(monkeypatch):
+    response = SimpleNamespace(returncode=125, stderr="no space left on device /private/value")
+    monkeypatch.setattr(controller.subprocess, "run", lambda *args, **kwargs: response)
+    with pytest.raises(controller.DockerTaskFSError, match="no space left") as failure:
+        controller.docker("run", "-d", "secret")
+    assert "private" not in str(failure.value) and "secret" not in str(failure.value)

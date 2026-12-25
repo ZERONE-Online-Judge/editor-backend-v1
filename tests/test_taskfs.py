@@ -794,3 +794,71 @@ def test_helper_cli_retains_trusted_chain_without_raw_token(tmp_path):
     assert diagnostic['causes'][0]['type']=='TaskFSIdentityError'
     assert diagnostic['causes'][0]['message']=='Invalid taskFS token'
     assert 'DO_NOT_ECHO'not in run.stderr+run.stdout
+
+
+def test_reader_holds_directory_until_open(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    arena = state(tmp_path)
+    replace, done = Event(), Event()
+    real_flock = taskfs.fcntl.flock
+    def track(fd, operation):
+        if operation == taskfs.fcntl.LOCK_EX:
+            replace.set()
+        return real_flock(fd, operation)
+    monkeypatch.setattr(taskfs.fcntl, 'flock', track)
+    def update():
+        arena._write()
+        done.set()
+    with ThreadPoolExecutor(1) as pool:
+        with arena._state_gate(taskfs.fcntl.LOCK_SH):
+            old = arena.state_path.stat()
+            write = pool.submit(update)
+            assert replace.wait(2)
+            assert not done.wait(.04)
+            assert os.path.samestat(old, arena.state_path.stat())
+        write.result(timeout=2)
+    assert not os.path.samestat(old, arena.state_path.stat())
+    assert taskfs._extra_reservations(tmp_path) == 1024**3
+
+
+def test_snapshot_rejects_second_link(tmp_path):
+    arena = state(tmp_path)
+    os.link(arena.state_path, tmp_path / 'other')
+    with pytest.raises(taskfs.TaskFSIdentityError, match='Unsafe taskFS state'):
+        taskfs.TaskFilesystem.from_state(tmp_path, arena.token)
+
+
+def test_snapshot_rejects_different_opened_inode(tmp_path, monkeypatch):
+    arena = state(tmp_path)
+    original = os.open
+    def changed(path, flags, *args, **kwargs):
+        if path == arena.state_path:
+            copy = path.with_suffix('.new')
+            copy.write_bytes(path.read_bytes())
+            copy.chmod(0o600)
+            os.replace(copy, path)
+        return original(path, flags, *args, **kwargs)
+    monkeypatch.setattr(os, 'open', changed)
+    with pytest.raises(taskfs.TaskFSIdentityError, match='Changed taskFS state identity'):
+        taskfs.TaskFilesystem.from_state(tmp_path, arena.token)
+
+
+@pytest.mark.parametrize("delay", [16, 46])
+def test_ext4_mount_deadline_does_not_reissue_command(monkeypatch, delay):
+    calls = []
+    def run(cmd, **options):
+        calls.append(cmd)
+        assert options['timeout'] == 45
+        if delay > options['timeout']:
+            raise taskfs.subprocess.TimeoutExpired(cmd, options['timeout'])
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(taskfs, '_tool', lambda name: '/trusted/' + name)
+    monkeypatch.setattr(taskfs.subprocess, 'run', run)
+    if delay == 16:
+        taskfs._mount_ext4('/dev/loop1', Path('/private/view'))
+    else:
+        with pytest.raises(taskfs.TaskFSError, match='timed out: mount'):
+            taskfs._mount_ext4('/dev/loop1', Path('/private/view'))
+    assert calls == [['/trusted/mount', '-t', 'ext4', '-o', 'rw,nodev,nosuid',
+                      '/dev/loop1', '/private/view']]

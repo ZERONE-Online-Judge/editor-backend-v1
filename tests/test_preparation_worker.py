@@ -254,11 +254,11 @@ def test_preparation_capacity_is_independent_of_transfer_budget():
     assert capacity == 2 * single
     with parallel.memory_budget(single, lambda: None, capacity=capacity):
         with parallel.memory_budget(single, lambda: None, capacity=capacity):
-            assert parallel._memory_used == capacity
-    assert not parallel._memory_used
+            assert parallel.transfer_budget.used == capacity
+    assert not parallel.transfer_budget.used
     assert parallel.MEMORY_BUDGET_BYTES == single
-    for key, excess in [("preparation_slots", 13), ("preparation_build_slots", 3),
-                        ("preparation_memory_mib", 16385)]:
+    for key, excess in [("preparation_slots", 65), ("preparation_build_slots", 9),
+                        ("preparation_memory_mib", 65537)]:
         with pytest.raises(ValueError):
             Settings(auth_mode="local", **{key: excess})
 
@@ -273,15 +273,15 @@ def test_cold_start_reserves_idle_loops_only(monkeypatch):
     commands = []
     monkeypatch.setattr(worker.subprocess, "run", lambda argv, **kw: commands.append(argv))
     helper = 'sha256:' + '0' * 64
-    worker.prepare_loop_devices(helper, 12)
+    worker.prepare_loop_devices(helper, 48)
     with pytest.raises(ValueError):
-        worker.prepare_loop_devices(helper, 13)
+        worker.prepare_loop_devices(helper, 65)
     with pytest.raises(ValueError):
         worker.prepare_loop_devices("untested:latest", 1)
     [argv] = commands
     assert '--network=none' in argv and '--cap-drop=ALL' in argv
     assert '--privileged' not in argv and '--device=/dev/loop-control:rw' in argv
-    assert argv[-1] == '14'
+    assert argv[-1] == '50'
     seen = []
     def allocate(ctl, op, index):
         assert op == 0x4C80
@@ -293,4 +293,4 @@ def test_cold_start_reserves_idle_loops_only(monkeypatch):
     monkeypatch.setattr(os.path, 'isdir', lambda path: True)
     monkeypatch.setattr(os.path, 'exists', lambda path: path.startswith('/sys/block/loop0/'))
     exec(argv[-2], {"open": lambda *a, **kw: io.BytesIO()})
-    assert seen == list(range(15))
+    assert seen == list(range(51))

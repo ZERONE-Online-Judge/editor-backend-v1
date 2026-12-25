@@ -62,6 +62,7 @@ def forbid_execution(*args, **kwargs):
 
 
 def test_folder_export_recurses_dedupes_and_survives_queue_capacity(owner, monkeypatch):
+    monkeypatch.setattr(exports.get_settings(), "worker_concurrency", 2)
     monkeypatch.setattr(worker, "Pipeline", forbid_execution)
     monkeypatch.setattr("app.judge_bridge.capabilities", forbid_execution)
     root = folder(owner)
@@ -177,7 +178,8 @@ def test_package_permission_is_required_for_cached_and_new_items_and_bundle(owne
     assert owner.get(f"/api/folder-package-exports/{batch['id']}").status_code == 404
 
 
-def test_shared_root_revocation_and_active_batch_limit(owner, clients):
+def test_shared_root_revocation_and_active_batch_limit(owner, clients, monkeypatch):
+    monkeypatch.setattr(exports.get_settings(), "worker_concurrency", 2)
     member = clients("member")
     space = shared(owner)
     add_problem(owner, space)
@@ -307,7 +309,8 @@ def test_access_loss_redacts_even_previously_failed_items(owner, clients):
     assert item["job_id"] is None and item["error"]["code"] == "not_found"
 
 
-def test_terminated_batch_jobs_still_count_toward_folder_job_cap(owner):
+def test_terminated_batch_jobs_still_count_toward_folder_job_cap(owner, monkeypatch):
+    monkeypatch.setattr(exports.get_settings(), "worker_concurrency", 2)
     root = folder(owner)
     for index in range(3):
         add(owner, root, index)
@@ -418,7 +421,8 @@ def test_child_creation_and_attachment_roll_back_together(owner, monkeypatch):
         assert item["error"]["code"] == "admission_interrupted"
 
 
-def test_interactive_and_folder_admission_share_global_limit(owner):
+def test_interactive_and_folder_admission_share_queue_limit(owner, monkeypatch):
+    monkeypatch.setattr("app.jobs.MAX_QUEUED_JOBS_PER_USER", 5)
     root = folder(owner)
     pid = add(owner, root, ready=True)
     state = owner.get(f"/api/problems/{pid}").json()
@@ -447,6 +451,7 @@ def test_json_status_projections_compile_for_postgresql():
 
 
 def test_scheduler_rotates_beyond_twenty_active_batches(owner, clients, monkeypatch):
+    monkeypatch.setattr(exports.get_settings(), "worker_concurrency", 2)
     batches = []
     for index in range(11):
         actor = owner if index == 0 else clients(f"actor{index}")

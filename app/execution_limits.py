@@ -8,7 +8,7 @@ GENERATOR_CPU_MS = 10000
 GENERATOR_MEMORY_MB = 512
 GENERATOR_OUTPUT_BYTES = MAX_FILE_BYTES
 SOLUTION_OUTPUT_BYTES = MAX_FILE_BYTES
-MAX_ACTIVE_JOBS_PER_USER = 5
+MAX_QUEUED_JOBS_PER_USER = 1000
 COUNTEREXAMPLE_TARGETS = [1, 5, 10]
 MAX_STRESS_PATTERNS = 20
 MAX_STRESS_COUNTEREXAMPLES = 200
@@ -30,4 +30,8 @@ def public_limits(settings):
             "generator_memory_mb": GENERATOR_MEMORY_MB, "generator_output_bytes": GENERATOR_OUTPUT_BYTES,
             "job_timeout_seconds": settings.job_timeout_seconds, "worker_concurrency": settings.worker_concurrency,
             "judge_concurrency": settings.judge_concurrency,
-            "test_parallelism": settings.test_parallelism, "execution_concurrency": settings.execution_concurrency, "active_jobs_per_user": MAX_ACTIVE_JOBS_PER_USER}
+            "test_parallelism": settings.test_parallelism, "execution_concurrency": settings.execution_concurrency,
+            "queued_jobs_per_user": MAX_QUEUED_JOBS_PER_USER,
+            "preparation_slots": settings.preparation_slots if settings.preparation_enabled else 0,
+            "preparation_build_slots": min(settings.preparation_build_slots, settings.preparation_slots)
+                if settings.preparation_enabled else 0}

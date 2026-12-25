@@ -24,11 +24,11 @@ def test_process_budget_cancels_waiters_and_returns_every_reservation(monkeypatc
             assert blocked.wait(2)
             cancelled.set()
             with pytest.raises(RuntimeError,match='before input read'):future.result(timeout=2)
-        assert parallel._memory_used==1024
-    assert not entered.is_set() and parallel._memory_used==0
+        assert parallel.transfer_budget.used==1024
+    assert not entered.is_set() and parallel.transfer_budget.used==0
     with pytest.raises(ValueError):
         with parallel.memory_budget(512,lambda:None):raise ValueError('execution failed')
-    assert parallel._memory_used==0
+    assert parallel.transfer_budget.used==0
 
 
 def test_oversized_single_estimate_runs_exclusively_without_changing_original_caps(monkeypatch):
@@ -38,11 +38,11 @@ def test_oversized_single_estimate_runs_exclusively_without_changing_original_ca
         with parallel.memory_budget(1,lambda:waiting.set()):entered.set()
     with ThreadPoolExecutor(max_workers=1) as pool:
         with parallel.memory_budget(4096,lambda:None):
-            assert parallel._memory_used==1024
+            assert parallel.transfer_budget.used==1024
             future=pool.submit(other)
             assert waiting.wait(2) and not entered.is_set()
         future.result(timeout=2)
-    assert entered.is_set() and parallel._memory_used==0
+    assert entered.is_set() and parallel.transfer_budget.used==0
 
 
 def test_twelve_large_input_callers_are_limited_before_any_file_read(setup,monkeypatch):
@@ -70,10 +70,10 @@ def test_twelve_large_input_callers_are_limited_before_any_file_read(setup,monke
         try:
             assert entered.wait(5)
             with lock:assert active==count==2
-            assert parallel._memory_used==2*parallel.memory_required(512*1024**2,1024,32*1024**2)
+            assert parallel.transfer_budget.used==2*parallel.memory_required(512*1024**2,1024,32*1024**2)
         finally:release.set()
         assert len([future.result(timeout=5) for future in futures])==12
-    assert maximum==2 and parallel._memory_used==0
+    assert maximum==2 and parallel.transfer_budget.used==0
 
 
 def test_preparation_only_uses_twelve_for_known_small_or_bounded_generated_cases(monkeypatch):

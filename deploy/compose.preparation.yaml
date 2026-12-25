@@ -13,14 +13,15 @@ services:
     security_opt: [no-new-privileges:true]
     group_add: ["${DOCKER_GID:?Specify the socket group}"]
     stop_grace_period: 8m
-    pids_limit: 192
+    pids_limit: ${PREPARATION_CONTROLLER_PIDS:-512}
     mem_limit: ${PREPARATION_CONTROLLER_MEMORY:-6g}
     memswap_limit: ${PREPARATION_CONTROLLER_MEMORY:-6g}
     cpus: ${PREPARATION_CONTROLLER_CPUS:-2}
     environment:
       EDITOR_EXECUTION_TRANSPORT: local
       EDITOR_AUTH_MODE: local
-      EDITOR_WORK_DIR: /state/work
+      EDITOR_WORK_DIR: ${PREPARATION_WORK_DIR:-/state/work}
+      EDITOR_TASKFS_POOL_UUID: ${PREPARATION_POOL_UUID:-}
       EDITOR_DATA_DIR: /tmp
       EDITOR_RUNNER_IMAGE: ${PREPARATION_RUNNER:?Pin the runtime}
       EDITOR_RENDER_IMAGE: ${PREPARATION_RENDERER:?Pin the renderer}

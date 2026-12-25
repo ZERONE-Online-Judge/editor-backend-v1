@@ -6,7 +6,7 @@ import time
 import threading
 from pathlib import Path
 from .db import SessionLocal, User
-from .parallel import ordered_work
+from .parallel import case_buffers, ordered_work
 from .domain import expanded_tests
 from .sandbox import SandboxError, VENDOR
 from .agent_sandbox import AgentSandbox as Sandbox, require_agent_job
@@ -37,9 +37,13 @@ class Pipeline:
                        "actor_account_id": self.actor_account_id,
                        **{key: job.options[key] for key in ("tool_batch_protocol", "tool_batch_max_wire_bytes", "tool_batch_max_result_bytes") if key in job.options}}
         self.parallelism = min(get_settings().test_parallelism, get_settings().execution_concurrency)
-        self.preparation_parallelism = (get_settings().nonjudging_concurrency if
-            get_settings().preparation_enabled or job.options.get("tool_batch_protocol") == "editor-tool-batch-v1" or
-            job.options.get("reference_batch_protocol") == "editor-reference-batch-v1" else self.parallelism)
+        settings = get_settings()
+        self.preparation_parallelism = self.parallelism
+        if settings.preparation_enabled:
+            self.preparation_parallelism = min(settings.preparation_per_job, settings.preparation_slots)
+        elif (job.options.get("tool_batch_protocol") == "editor-tool-batch-v1" or
+              job.options.get("reference_batch_protocol") == "editor-reference-batch-v1"):
+            self.preparation_parallelism = settings.preparation_per_job
         self.program_lock = threading.RLock()
         self.program_locks = {}
         self.blob_lock = threading.Lock()
@@ -285,18 +289,32 @@ class Pipeline:
             seen = {test["input_sha"] for test in saved if self.job.kind == "prepare" and mode in {"full", "inputs"} and indices and test["index"] not in indices and test["input_sha"]}
             from .test_preparation import prepare_test
             def prepare_case(test):
-                return prepare_test(self, test, set_name, mode, frozen, main)
+                # The inner RPC budget starts after reading the input. Bound
+                # those raw buffers across all concurrent projects as well.
+                def bound(field, generated):
+                    digest = test.get(field)
+                    if generated or not digest:
+                        return GENERATOR_OUTPUT_BYTES
+                    return blob_path(digest).stat().st_size
+                raw = bound("input_sha", not frozen and bool(test.get("command")))
+                raw += bound("answer_sha", not frozen) if mode in {"full", "answers"} else 0
+                with case_buffers.reserve(2 * raw + 8 * 1024**2, self.sandbox.check_cancelled,
+                                          capacity=6 * 1024**3):
+                    row, sha, inp, answer = prepare_test(self, test, set_name, mode, frozen, main)
+                    # Returning only the immutable reference prevents large
+                    # results accumulating behind a slow earlier case.
+                    if inp is not None:
+                        row["input_sha"] = self.blob(inp)
+                    if answer is not None:
+                        row["answer_sha"] = self.blob(answer)
+                    return row, sha
             chosen = [test for test in saved if not indices or test["index"] in indices]
             with self.work(prepare_case, chosen, nonjudging=True) as results:
-                for row, sha, input_bytes, answer in results:
+                for row, sha in results:
                     if sha in seen and not self.doc["info"]["skip_duplicate_validation"]:
                         from .job_errors import AssessmentFailure
                         raise AssessmentFailure(f"{set_name} #{row['index']}: 중복된 입력입니다.", 'input', 'input_duplicate')
                     seen.add(sha)
-                    if input_bytes is not None:
-                        row["input_sha"] = self.blob(input_bytes)
-                    if answer is not None:
-                        row["answer_sha"] = self.blob(answer)
                     prepared.append(row)
                     if getattr(self, "verification", None):
                         self.verification.preparation_step(set_name, row["index"], "ready")

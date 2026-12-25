@@ -6,7 +6,8 @@ import threading
 import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
+from .admission import can_start
 from .config import get_settings
 from .db import Access, Base, Job, LoginCode, LoginSession, RateLimit, SessionLocal, User, engine, now, uid
 from .pipeline import Pipeline
@@ -30,11 +31,17 @@ class Cancelled(RuntimeError):
 
 def claim_job():
     with SessionLocal() as db:
-        row = db.scalar(select(Job).where(Job.status == "queued",
+        # Within each priority class give the next slot to an account
+        # using fewer slots. A single account can use all idle capacity.
+        running = (select(Job.user_id, func.count().label("slots"))
+                   .where(Job.status == "running").group_by(Job.user_id).subquery())
+        row = db.scalar(select(Job).outerjoin(running, running.c.user_id == Job.user_id)
+            .where(Job.status == "queued",
             Job.options["catalog_id"].as_string() == CATALOG_ID,
             Job.options["catalog_digest"].as_string() == CATALOG_DIGEST)
             .order_by(Job.options["collection_batch"].as_boolean().is_(True),
-                      Job.created_at, Job.id).limit(1).with_for_update(skip_locked=True))
+                      func.coalesce(running.c.slots, 0), Job.created_at, Job.id)
+            .limit(1).with_for_update(of=Job, skip_locked=True))
         if not row:
             return None
         lease = uid()
@@ -53,7 +60,7 @@ def process_job(job):
     lock = threading.Lock()
     def check():
         with SessionLocal() as db:
-            state = db.get(Job, job.id)
+            state = db.execute(select(Job.status, Job.lease).where(Job.id == job.id)).first()
             if stop_event.is_set() or not state or state.status != "running" or state.lease != job.lease:
                 raise Cancelled("작업이 취소되거나 워커가 중지되었습니다.")
             access = effective_access(db, job.problem_id, job.user_id)
@@ -179,6 +186,15 @@ def main():
     prepared_idle=threading.Event();prepared_idle.set()
     prepared_thread=threading.Thread(target=run_prepared,args=(stop_event,drain_event,prepared_idle),daemon=True)
     prepared_thread.start()
+    archive_idle = threading.Event()
+    archive_idle.set()
+    archive_thread = None
+    if (get_settings().data_dir / ".archive-uuid").exists() or (get_settings().data_dir / "archive").is_mount():
+        from .archive import archive_root, run as run_archive
+        archive_root(get_settings().data_dir)
+        archive_thread = threading.Thread(target=run_archive, args=(stop_event, drain_event, archive_idle),
+                                          name="editor-archive", daemon=True)
+        archive_thread.start()
     try:
         with ThreadPoolExecutor(max_workers=get_settings().worker_concurrency) as pool:
             futures = set()
@@ -186,7 +202,7 @@ def main():
             workspace_ready = True
             while not stop_event.is_set():
                 futures = {f for f in futures if not f.done()}
-                if drain_event.is_set() and not futures and coordinator_idle.is_set() and mail_idle.is_set() and prepared_idle.is_set():
+                if drain_event.is_set() and not futures and coordinator_idle.is_set() and mail_idle.is_set() and prepared_idle.is_set() and archive_idle.is_set():
                     DRAIN_MARKER.touch()
                 # A resume signal can interrupt the preceding touch. Never leave
                 # a stale drained marker on an active worker.
@@ -200,7 +216,8 @@ def main():
                     stop_event.wait(0.5)
                     continue
                 READY_MARKER.touch()
-                if not drain_event.is_set() and len(futures) < get_settings().worker_concurrency:
+                if (not drain_event.is_set() and len(futures) < get_settings().worker_concurrency
+                        and can_start(get_settings(), len(futures))):
                     row = claim_job()
                     if row:
                         futures.add(pool.submit(process_job, row))
@@ -211,6 +228,8 @@ def main():
         mail_thread.join(timeout=20)
         export_thread.join(timeout=5)
         prepared_thread.join(timeout=5)
+        if archive_thread:
+            archive_thread.join(timeout=30)
         READY_MARKER.unlink(missing_ok=True)
         DRAIN_MARKER.unlink(missing_ok=True)
 
