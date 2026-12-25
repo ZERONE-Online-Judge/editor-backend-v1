@@ -341,7 +341,8 @@ def restore_package(content, values, folder_id, user, db, *, origin=None):
         elif "manifest.json" in archive.namelist():
             report["format"] = "zoj"
             from .zoj_package import restore_editor_snapshot
-            doc = restore_editor_snapshot(archive, db, problem.id, live_contest=bool(origin and origin.kind == "contest"))
+            doc = restore_editor_snapshot(archive, db, problem.id, transfer=origin is not None,
+                                          live_contest=bool(origin and origin.kind == "contest"))
         else:
             report["format"] = "polygon"
             doc = polygon_document(archive, db, problem.id, values.name, report)

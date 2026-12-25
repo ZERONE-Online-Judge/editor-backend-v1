@@ -68,7 +68,12 @@ def test_contest_uses_live_statement_and_tests(owner, problem, monkeypatch, with
     with zipfile.ZipFile(path) as archive, zipfile.ZipFile(out, "w") as new:
         manifest = json.loads(archive.read("manifest.json"))
         manifest["problem"].update(title="대회 수정본", statement="새 지문")
+        import copy
+        previous = copy.deepcopy(manifest["testcase_sets"][0])
+        previous.update(version=1, is_active=False)
+        manifest["testcase_sets"][0]["version"] = 2
         case = manifest["testcase_sets"][0]["testcases"][0]
+        manifest["testcase_sets"].insert(0, previous)
         case["input"] = "changed.in"
         changed = b"97 230\n"
         sha = hashlib.sha256(changed).hexdigest()
@@ -88,7 +93,9 @@ def test_contest_uses_live_statement_and_tests(owner, problem, monkeypatch, with
         doc = db.get(Problem, result.json()["id"]).document
         assert doc["info"]["name"] == "대회 수정본"
         assert doc["statements"]["korean"]["legend"] == "새 지문"
+        assert next(iter(doc["testsets"])) == "tests"
         assert doc["testsets"]["tests"]["tests"]["1"]["input_sha"] == sha
+        assert doc["testsets"]["tests_v1"]["tests"]["1"]["input_sha"] != sha
 
 
 def test_review_is_an_isolated_copy_and_not_a_publish_source(owner, problem, monkeypatch):

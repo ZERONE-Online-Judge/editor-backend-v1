@@ -242,7 +242,7 @@ def build_zoj_package(job, testsets):
         "testset": job.options["testset"], "testsets": selected, "statement_language": job.options["statement_language"]}
 
 
-def restore_editor_snapshot(archive, db, problem_id, *, live_contest=False):
+def restore_editor_snapshot(archive, db, problem_id, *, live_contest=False, transfer=False):
     manifest = json.loads(archive.read("manifest.json"))
     if manifest.get("format") != "zoj-problem" or manifest.get("version") != 1:
         raise ValueError("지원하지 않는 ZOJ ZIP 버전입니다.")
@@ -251,7 +251,7 @@ def restore_editor_snapshot(archive, db, problem_id, *, live_contest=False):
         if len(content) != item["size"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
             raise ValueError("ZOJ ZIP 파일 무결성 검사가 실패했습니다.")
     item = next((a for a in manifest["assets"] if a["original_filename"] == "editor-project.json" and a["category"] in {"assets", "package-files/package-resource"}), None)
-    if live_contest:
+    if live_contest or (transfer and not item):
         from .native_editor import editor_snapshot
         old = json.loads(archive.read(item["file"])) if item else None
         if item:
@@ -274,6 +274,11 @@ def restore_editor_snapshot(archive, db, problem_id, *, live_contest=False):
     if snapshot.get("format") != "zoj-editor-source-v1":
         raise ValueError("지원하지 않는 Editor 작업 자료입니다.")
     doc = Document.model_validate(migrated_document(snapshot["document"])).model_dump()
+    # Problems serializes snapshots in sorted-key order. Its explicit marker
+    # remains stable even when the first alphabetic set contains only samples.
+    active = snapshot.get("active_testset")
+    if transfer and active in doc["testsets"]:
+        doc["testsets"] = {active: doc["testsets"][active], **doc["testsets"]}
     # ZOJ reexports use new archive paths. Restore by validated content hashes,
     # not the paths from the original Editor export retained in the snapshot.
     file_by_sha = {item["sha256"]: item["path"] for item in manifest["files"]}

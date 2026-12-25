@@ -39,6 +39,9 @@ def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_p
         raise HTTPException(401, detail="Authentication required")
 
     def author_lookup(action, values):
+        if action == "author-access":
+            assert values == {"account_id": author.account_id}
+            return {"account_id": author.account_id, "permissions": []}
         assert action == "accounts/by-email"
         assert values == {"email": "author@example.com"}
         if not registered:
@@ -55,7 +58,7 @@ def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_p
         validations.append(document["title"])
         return {
             "document": {**document, "languages": ["cpp17"], "default_language": "ko", "translations": {}, "assets": {}},
-            "judge": {"subtasks": [], "testcases": [{}], "resources": [{"role": "checker"}]},
+            "judge": {"subtasks": [], "testcases": [{}], "resources": [{"role": "checker", "source_language": "cpp17"}]},
         }
 
     monkeypatch.setitem(receiver.app.dependency_overrides, fetch_identity, fake_identity)
@@ -109,3 +112,21 @@ def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_p
         assert public_result.status_code == 200, public_result.text
         assert public_result.json()["title"] == pending["title"]
         assert "judge_spec" not in public_result.json()
+
+        # Transfer the approved copy through the real signed API, then
+        # check that the new project can only propose a revision to this ID.
+        transfer = problems.post(f"/api/problems/{published['problem_id']}/editor-transfer", headers=author_header)
+        assert transfer.status_code == 200, transfer.text
+        reopened = owner.post("/api/imports/source", json={"kind": "problems", "token": transfer.json()["token"]})
+        assert reopened.status_code == 200, reopened.text
+        draft = reopened.json()["id"]
+        assert draft != problem
+        endpoint = f"/api/problems/{draft}/zoj-problems-publications"
+        history = owner.get(endpoint).json()
+        assert history["base_revision"] == 1
+        assert [row["id"] for row in history["targets"]] == [published["problem_id"]]
+        job, _ = saved_package(draft, owner)
+        request = owner.post(endpoint, json={"target_problem_id": published["problem_id"],
+                                             "expected_revision": 1, "job_id": job})
+        assert request.status_code == 200, request.text
+        assert request.json()["status"] == "pending" and request.json()["base_revision"] == 1
