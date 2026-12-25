@@ -395,32 +395,32 @@ class Sandbox:
     def run(self, program, stdin=b"", args=(), cpu_ms=1000, memory_mb=256, input_file="stdin", output_file="stdout", files=None, output_bytes=1048576, tool_kind=None):
         if program.runtime_profile_id != runtime_profile_id(program.language) or program.catalog_digest != CATALOG_DIGEST:
             raise SandboxError("runtime_profile_mismatch")
-        folder = self.new_folder()
-        self.copy_program(program, folder)
-        for name, content in (files or {}).items():
-            (folder / safe_name(name)).write_bytes(content)
-        if input_file != "stdin":
-            (folder / safe_name(input_file)).write_bytes(stdin)
-        command = with_runtime_limits(program.command, memory_mb)
-        result = self.execute(folder, [*command, *args], stdin, cpu_ms, memory_mb, output_bytes, output_file=output_file,
-                              environment=execution_environment(program.language, "/work/run"),
-                              language_profile_id=program.runtime_profile_id, tool_kind=tool_kind)
-        return result
+        with tempfile.TemporaryDirectory(dir=self.root, prefix="case-") as scratch:
+            folder = Path(scratch)
+            self.copy_program(program, folder)
+            for name, content in (files or {}).items():
+                (folder / safe_name(name)).write_bytes(content)
+            if input_file != "stdin":
+                (folder / safe_name(input_file)).write_bytes(stdin)
+            command = with_runtime_limits(program.command, memory_mb)
+            return self.execute(folder, [*command, *args], stdin, cpu_ms, memory_mb, output_bytes, output_file=output_file,
+                                  environment=execution_environment(program.language, "/work/run"),
+                                  language_profile_id=program.runtime_profile_id, tool_kind=tool_kind)
 
     def interactive(self, program, actor, stdin, answer=b"", cpu_ms=1000, memory_mb=256, output_bytes=1048576):
         if any(p.runtime_profile_id != runtime_profile_id(p.language) or p.catalog_digest != CATALOG_DIGEST for p in [program, actor]):
             raise SandboxError("runtime_profile_mismatch")
-        folder = self.new_folder()
-        solution_dir, interactor_dir = folder / "solution", folder / "interactor"
-        solution_dir.mkdir()
-        interactor_dir.mkdir()
-        self.copy_program(program, solution_dir)
-        self.copy_program(actor, interactor_dir)
-        (interactor_dir / "input").write_bytes(stdin)
-        (interactor_dir / "answer").write_bytes(answer)
-        command = with_runtime_limits(program.command, memory_mb)
-        result = self.execute(folder, command, cpu_ms=cpu_ms, memory_mb=memory_mb, output_bytes=output_bytes,
-            environment=execution_environment(program.language, "/work/solution"),
-            language_profile_id=program.runtime_profile_id, interactor_profile_id=actor.runtime_profile_id,
-            interactive={"interactive": True, "interactor_command": [*with_runtime_limits(actor.command, memory_mb), "input", "transcript", "answer"]})
-        return result
+        with tempfile.TemporaryDirectory(dir=self.root, prefix="case-") as scratch:
+            folder = Path(scratch)
+            solution_dir, interactor_dir = folder / "solution", folder / "interactor"
+            solution_dir.mkdir()
+            interactor_dir.mkdir()
+            self.copy_program(program, solution_dir)
+            self.copy_program(actor, interactor_dir)
+            (interactor_dir / "input").write_bytes(stdin)
+            (interactor_dir / "answer").write_bytes(answer)
+            command = with_runtime_limits(program.command, memory_mb)
+            return self.execute(folder, command, cpu_ms=cpu_ms, memory_mb=memory_mb, output_bytes=output_bytes,
+                environment=execution_environment(program.language, "/work/solution"),
+                language_profile_id=program.runtime_profile_id, interactor_profile_id=actor.runtime_profile_id,
+                interactive={"interactive": True, "interactor_command": [*with_runtime_limits(actor.command, memory_mb), "input", "transcript", "answer"]})

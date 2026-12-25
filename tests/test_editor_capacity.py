@@ -87,3 +87,35 @@ def test_engine_error_never_includes_raw_stderr(monkeypatch):
     with pytest.raises(controller.DockerTaskFSError, match="no space left") as failure:
         controller.docker("run", "-d", "secret")
     assert "private" not in str(failure.value) and "secret" not in str(failure.value)
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_case_files_released_before_job_finishes(tmp_path, monkeypatch, interactive):
+    from app.sandbox import Sandbox, Program, CATALOG_DIGEST, runtime_profile_id
+    sandbox = Sandbox.__new__(Sandbox)
+    sandbox.root = tmp_path
+    artifacts = tmp_path / "compiled"
+    artifacts.mkdir()
+    (artifacts / "main").write_bytes(b"program")
+    program = Program("main", "cpp17", artifacts, ["./main"], runtime_profile_id("cpp17"), CATALOG_DIGEST)
+    folders = []
+
+    def execute(folder, *args, **kwargs):
+        assert folder.is_dir()
+        folders.append(folder)
+        if len(folders) == 2:
+            raise RuntimeError("cancel")
+        return {"output": b"result"}
+
+    monkeypatch.setattr(sandbox, "execute", execute)
+    def invoke():
+        if interactive:
+            return sandbox.interactive(program, program, b"input")
+        return sandbox.run(program, files={"test.in": b"input"})
+
+    assert invoke()["output"] == b"result"
+    assert not folders[0].exists()
+    with pytest.raises(RuntimeError, match="cancel"):
+        invoke()
+    assert not folders[1].exists()
+    assert (artifacts / "main").read_bytes() == b"program"
