@@ -12,7 +12,7 @@ from app import archive
 from app.config import get_settings
 from app.db import Blob, Job, Problem, SessionLocal
 from app.package_reuse import package_path
-from app.storage import blob_path, put_blob, read_blob
+from app.storage import blob_path, put_blob, read_blob, read_blob_prefix
 
 
 @pytest.fixture
@@ -36,6 +36,65 @@ def tier(data, tmp_path, monkeypatch):
 
 def age(path):
     os.utime(path, (1, 1))
+
+
+def test_review_reads_only_prefixes_without_restoring(tier, problem, monkeypatch):
+    from app.review_report import build
+    from app.schema import empty_document
+
+    data, cold = tier
+    doc = empty_document("Bounds")
+    source = b'int main(){registerValidation(argc,argv);int n=inf.readInt(1,100,"N");}'
+    payload = b"50\n" + b"7 " * 2_000_000
+    with SessionLocal() as db:
+        validator = put_blob(db, problem, source)
+        sha = put_blob(db, problem, payload)["sha256"]
+        db.commit()
+    doc["validator"] = "validator.cpp"
+    doc["files"]["validator.cpp"] = dict(validator, name="validator.cpp", language="cpp17", kind="source")
+    doc["testsets"]["tests"]["tests"]["1"] = dict(index=1, input_sha=sha, command="")
+    paths = [blob_path(key) for key in (validator["sha256"], sha)]
+    for path in paths:
+        age(path)
+    expected = build(doc)
+    assert any(item["code"] == "NO_MAXIMUM_INPUT" for item in expected["items"])
+    for path in paths:
+        assert archive.evict(data, path.relative_to(data), 10, path.name, path.stat().st_size)
+    packed = cold / "blobs" / sha[:2] / (sha + ".gz")
+    reads = []
+    read1 = gzip.GzipFile.read1
+
+    def trace(stream, size):
+        chunk = read1(stream, min(71, size))
+        if Path(stream.name) == packed:
+            reads.append(chunk)
+        return chunk
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gzip.GzipFile, "read1", trace)
+        patch.setattr(archive, "materialize", lambda *_: pytest.fail("review attempted a restore"))
+        report = build(doc)
+    assert report["items"] == expected["items"]
+    assert report["constraint_comparison"] == expected["constraint_comparison"]
+    assert b"".join(reads) == payload[:256]
+    assert not any(path.exists() for path in paths)
+    assert read_blob(sha) == payload
+    assert paths[1].is_file() and not paths[0].exists() and packed.is_file()
+
+
+def test_review_rejects_bad_samples_without_restoring(tier):
+    data, cold = tier
+    sha = hashlib.sha256(b"50\n").hexdigest()
+    path = data / "blobs" / sha[:2] / sha
+    packed = cold / "blobs" / sha[:2] / (sha + ".gz")
+    packed.parent.mkdir(parents=True)
+    for invalid in (b"invalid", gzip.compress(b"50\n")[:-3], gzip.compress(b"51\n")):
+        packed.write_bytes(invalid)
+        with pytest.raises(OSError):
+            read_blob_prefix(sha, 256)
+    with pytest.raises(ValueError):
+        read_blob_prefix(sha, -1)
+    assert not path.exists()
 
 
 def test_no_disk_never_reclaims_files(data):

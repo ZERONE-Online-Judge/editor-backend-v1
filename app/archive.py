@@ -15,6 +15,7 @@ import shutil
 import stat
 import tempfile
 import time
+import zlib
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -124,6 +125,34 @@ def _copy_checked(path, digest, limit, target=None):
     if checksum.hexdigest() != digest:
         raise ArchiveError("Archive SHA-256 mismatch")
     return size
+
+
+def read_archived_prefix(path, size):
+    """Sample an immutable gzip blob. Full reads still go through materialize."""
+    data = get_settings().data_dir
+    relative = path.relative_to(data)
+    if relative.parts != ("blobs", path.name[:2], path.name) or not DIGEST.fullmatch(path.name):
+        raise ValueError("Invalid archive blob")
+    root = archive_root(data)
+    if root is None:
+        raise FileNotFoundError(path)
+    source, digest = _cold_file(root, relative)
+    if source.is_symlink() or not source.is_file():
+        raise OSError("Missing archive blob")
+    sample = bytearray()
+    try:
+        with gzip.open(source, "rb") as stream:
+            # read1 bounds decompressed output and can return a short block.
+            while len(sample) < size:
+                chunk = stream.read1(size - len(sample))
+                if not chunk:
+                    if hashlib.sha256(sample).hexdigest() != digest:
+                        raise OSError("Archive blob digest mismatch")
+                    break
+                sample.extend(chunk)
+    except (EOFError, zlib.error) as exc:
+        raise OSError("Invalid compressed archive blob") from exc
+    return bytes(sample)
 
 
 def materialize(path):

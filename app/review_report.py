@@ -7,7 +7,7 @@ from sqlalchemy import or_, select, func
 from .db import Job, JobApplication, now
 from .domain import cautions, document_hash, expanded_tests
 from .statements import effective, translation_status
-from .storage import blob_path
+from .storage import read_blob_prefix
 from .constraint_comparison import compare_constraints
 from .job_errors import exception_message
 
@@ -53,7 +53,7 @@ def maximum_input_check(validator, source, calls, bounds, validator_skipped, tes
     for test in tests:
         if not test.get('input_sha'): return
         try:
-            with blob_path(test['input_sha']).open('rb') as stream: prefix = stream.read(256)
+            prefix = read_blob_prefix(test['input_sha'], 256)
         except OSError: return
         token = re.match(rb'\s*(-?\d+)(?=\s)', prefix)
         if not token: return

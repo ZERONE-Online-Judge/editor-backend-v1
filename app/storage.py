@@ -11,11 +11,30 @@ from .domain import fail
 from .file_limits import file_limit_message
 
 
-def blob_path(sha):
+def _blob_file(sha):
     if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
         fail("invalid_hash", "잘못된 파일 식별자입니다.")
+    return get_settings().data_dir / "blobs" / sha[:2] / sha
+
+
+def blob_path(sha):
     from .archive import materialize
-    return materialize(get_settings().data_dir / "blobs" / sha[:2] / sha)
+    return materialize(_blob_file(sha))
+
+
+def read_blob_prefix(sha, size):
+    """Read a bounded sample for static checks without populating the SSD."""
+    from .archive import read_archived_prefix
+    if not 0 < size <= 256 * 1024 + 1:
+        raise ValueError("Invalid review sample size")
+    path = _blob_file(sha)
+    # Eviction publishes the archive before unlinking. An open hot file
+    # remains readable even if the worker finishes eviction during this read.
+    try:
+        with path.open("rb", buffering=0) as stream:
+            return stream.read(size)
+    except FileNotFoundError:
+        return read_archived_prefix(path, size)
 
 
 def put_blob(db, problem_id, content: bytes):

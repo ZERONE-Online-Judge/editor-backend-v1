@@ -4,7 +4,7 @@ import re
 from collections import Counter, defaultdict
 
 from .constraint_bounds import parse_statement, parse_validator
-from .storage import blob_path
+from .storage import read_blob_prefix
 from .judge_catalog import PROFILES
 
 MAX_ROWS = 200
@@ -48,8 +48,7 @@ def compare_constraints(doc):
         notices.append({'code': 'validator_language_unsupported', 'message': f"{validator['language']} Validator는 정적 정수 범위 비교를 지원하지 않습니다."})
     else:
         try:
-            with blob_path(validator['sha256']).open('rb') as stream:
-                raw = stream.read(262145)
+            raw = read_blob_prefix(validator['sha256'], 262145)
             if len(raw) > 262144:
                 notices.append({'code': 'validator_too_large', 'message': 'Validator가 256KiB를 초과하여 정적 범위 분석을 생략했습니다.'})
             else:
