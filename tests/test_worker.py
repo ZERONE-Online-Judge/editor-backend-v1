@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app import access_mail, folder_package_exports, prepared_judging, worker
+from app import access_mail, archive, folder_package_exports, prepared_judging, worker
 from app.db import Job, Problem, SessionLocal
 from app.judge_catalog import CATALOG_ID, CATALOG_DIGEST
 
@@ -24,6 +24,7 @@ def control(monkeypatch, tmp_path):
     monkeypatch.setattr(worker.signal, "signal", lambda sig, handler: handlers.update({sig: handler}))
     monkeypatch.setattr(worker, "maintenance", lambda: None)
     monkeypatch.setattr(access_mail, "run", lambda *args: None)
+    monkeypatch.setattr(archive, "run", lambda *args: None)
     monkeypatch.setattr(prepared_judging, "run", lambda *args: None)
     monkeypatch.setattr(folder_package_exports, "coordinator_idle", coordinator_idle)
     monkeypatch.setattr(folder_package_exports, "run_coordinator", lambda *args: None)
@@ -90,6 +91,7 @@ def test_drain_waits_for_mail_relay_to_finish(control, monkeypatch):
             idle.set()
             completed.set()
     monkeypatch.setattr(access_mail, "run", mail)
+    monkeypatch.setattr(archive, "run", lambda *args: None)
     original_wait = stop.wait
     def wait(_):
         assert time.monotonic() < deadline

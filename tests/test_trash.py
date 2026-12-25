@@ -104,3 +104,34 @@ def test_selected_removal_keeps_shared_and_new_references(owner, problem, tier):
     assert blob_path(reused).read_bytes()==b"reused"
     with SessionLocal() as db:
         assert db.scalar(select(TrashFile)) is None
+
+
+def test_cleanup_waits_for_worker_activation_and_snapshot(owner, problem, data, monkeypatch):
+    import fcntl
+    import os
+    import threading
+    from app import archive
+
+    trash(owner, problem)
+    plan = owner.post(PREVIEW, json={"ids": None}).json()
+    owner.post(PURGE, json={"ids": None, "snapshot": plan["snapshot"]}).raise_for_status()
+    with SessionLocal() as db:
+        db.execute(update(TrashFile).values(available_at=0))
+        db.commit()
+    def tick(drained):
+        stop, drain, idle = (threading.Event() for _ in range(3))
+        if drained:
+            drain.set()
+        ticks = iter((False, True))
+        monkeypatch.setattr(stop, "wait", lambda timeout: next(ticks))
+        archive.run(stop, drain, idle)
+        with SessionLocal() as db:
+            return db.scalar(select(TrashFile)) is not None
+    assert tick(True)
+    fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert tick(False)
+    finally:
+        os.close(fd)
+    assert not tick(False)
