@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event, func
+from sqlalchemy import Index, JSON, BigInteger, Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event, func
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from .config import get_settings
@@ -262,6 +262,18 @@ class Job(Base):
     created_at: Mapped[int] = mapped_column(default=now)
     started_at: Mapped[int | None] = mapped_column(nullable=True)
     finished_at: Mapped[int | None] = mapped_column(nullable=True)
+
+
+class JobNotice(Base):
+    __tablename__ = "job_notices"
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    recipient: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[int] = mapped_column(default=now, index=True)
+    outcome: Mapped[str] = mapped_column(String(20))
+    is_read: Mapped[bool] = mapped_column(default=False)
+    dismissed: Mapped[bool] = mapped_column(default=False)
+    deleted: Mapped[bool] = mapped_column(default=False)
+    __table_args__ = (Index("ix_job_notices_recipient_created", "recipient", "created_at"),)
 
 
 class FolderPackageExport(Base):

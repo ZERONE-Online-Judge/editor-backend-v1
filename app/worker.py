@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from sqlalchemy import delete, func, select, text, update
+from . import inbox
 from .admission import can_start
 from .config import get_settings
 from .db import Access, Base, Job, LoginCode, LoginSession, RateLimit, SessionLocal, User, engine, now, uid
@@ -105,7 +106,9 @@ def process_job(job):
         thread.join(timeout=5)
     with SessionLocal() as db:
         updated = db.execute(update(Job).where(Job.id == job.id, Job.status == "running", Job.lease == job.lease).values(status=status, result=latest, heartbeat_at=now(), finished_at=now()))
-        if not updated.rowcount:
+        if updated.rowcount:
+            inbox.record_completion(db, job, status, latest)
+        else:
             # A cancellation request has already changed status. Preserve the
             # same worker's final evidence without undoing that cancellation.
             db.execute(update(Job).where(Job.id == job.id, Job.status == "cancelled", Job.lease == job.lease)
@@ -137,6 +140,7 @@ def maintenance():
     with SessionLocal() as db:
         from .access_mail import cleanup
         cleanup(db)
+        inbox.expire(db)
         from .preparation_cache import expire_entries
         expire_entries(db)
         db.execute(update(Job).where(Job.status == "running", Job.heartbeat_at < now() - 120,

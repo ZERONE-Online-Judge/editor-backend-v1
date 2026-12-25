@@ -13,6 +13,8 @@ from .db import engine
 # backward-compatible changes may be listed; destructive changes need a separate
 # maintenance deployment. Never downgrade a shared production database.
 ONLINE_MIGRATIONS: dict[str, str] = {
+    # Add only an empty, indexed inbox table. No backfill or job changes.
+    "5ec4c3ca1cda": "c6301c1ac4bb99d7b3e2b979930ce490f623878384b7e87f6f937eba238fd507",
     # New import source table only. No existing row or write path needs a backfill.
     "7a78ae9e58ba": "6ea8d9c71ccfe5e1ea71d8928dfd4a787bf0308b4880201e276f9b550660aa77",
     # New outbox table only. Existing API/worker rows and writes stay valid.

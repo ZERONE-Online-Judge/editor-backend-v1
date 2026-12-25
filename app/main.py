@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from . import shared_folders, auth, collaboration, downloads, jobs, problems, packages, folders, zoj, library, revision_updates, revision_history, blob_text_formats
 from .config import get_settings
-from . import core_admin, judge_bridge, public_judge_status
+from . import inbox, core_admin, judge_bridge, public_judge_status
 from .db import Base, engine
 
 
@@ -51,6 +51,7 @@ def health():
 
 
 app.include_router(auth.router)
+app.include_router(inbox.router)
 from . import auth_redirect
 app.include_router(auth_redirect.router)
 from . import password_auth
