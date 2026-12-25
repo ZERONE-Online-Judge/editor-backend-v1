@@ -243,7 +243,7 @@ class RealRestic(BackupSetup, unittest.TestCase):
             self.tool.backup()
         self.assertEqual(backup.snapshot_latest(self.tool.snapshots())["id"], original)
 
-    def test_real_restore_is_read_only_to_production_paths_and_cleans_temporary_database_on_failure(self):
+    def test_restore_removes_only_the_temporary_container_and_its_volumes(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.tool.backup()
         native_run = backup.run
@@ -254,23 +254,34 @@ class RealRestic(BackupSetup, unittest.TestCase):
             if command[0] != "docker":
                 return native_run(command, **kwargs)
             calls.append(command)
+            if command[:2] == ["docker", "start"] and outcome == "start failed":
+                raise RuntimeError(outcome)
             if "psql" in command:
-                return json.dumps({**self.manifest, "counts": {}}).encode()
-            return b"temporary-container"
+                if outcome == "differ":
+                    return json.dumps({**self.manifest, "counts": {}}).encode()
+                return json.dumps(self.manifest).encode()
+            return b"temporary-container\n"
 
         def ready(command, **kwargs):
             return subprocess.CompletedProcess(command, 0) if command[0] == "docker" else native_subprocess_run(command, **kwargs)
 
-        with patch.object(backup, "run", side_effect=run), patch.object(backup.subprocess, "run", side_effect=ready), \
-             self.assertRaisesRegex(RuntimeError, "differ"):
-            self.tool.drill()
-        create = next(command for command in calls if command[:2] == ["docker", "run"])
-        self.assertIn("none", create)
-        self.assertNotIn("-p", create)
-        self.assertNotIn("-v", create)
-        self.assertTrue(any(command[:3] == ["docker", "rm", "-f"] for command in calls))
-        self.assertTrue(self.blob.exists())
-        self.assertEqual(list((self.tool.state / "restore-drills").iterdir()), [])
+        for outcome in ("start failed", "differ", "ok"):
+            calls.clear()
+            expected = contextlib.nullcontext() if outcome == "ok" else self.assertRaisesRegex(RuntimeError, outcome)
+            with self.subTest(outcome=outcome):
+                with patch.object(backup, "run", side_effect=run), \
+                     patch.object(backup.subprocess, "run", side_effect=ready), expected:
+                    self.tool.drill()
+                create = calls[0]
+                self.assertEqual(create[:2], ["docker", "create"])
+                self.assertIn("--rm", create)
+                self.assertEqual(create[create.index("--network") + 1], "none")
+                for option in ("-p", "-v", "--volume", "--mount"):
+                    self.assertNotIn(option, create)
+                self.assertEqual(calls[1], ["docker", "start", "temporary-container"])
+                self.assertEqual(calls[-1], ["docker", "rm", "-f", "--volumes", "temporary-container"])
+                self.assertTrue(self.blob.exists())
+                self.assertEqual(list((self.tool.state / "restore-drills").iterdir()), [])
 
 
 if __name__ == "__main__":

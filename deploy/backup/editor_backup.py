@@ -283,12 +283,15 @@ class Backup:
             count = validate_blobs(target / self.root.relative_to("/") / "data", expected, hashes=True)
             name = "zoj-editor-restore-drill-" + uuid.uuid4().hex[:12]
             # No port or network; no live database/file paths are mounted.
-            run(["docker", "run", "-d", "--rm", "--network", "none", "--memory", "1g", "--cpus", "1",
-                 "--name", name, "--label", "zoj.editor.restore-drill=true", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
-                 manifest["postgres_image"]])
+            container = run([
+                "docker", "create", "--rm", "--network", "none", "--memory", "1g", "--cpus", "1",
+                "--name", name, "--label", "zoj.editor.restore-drill=true", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+                manifest["postgres_image"],
+            ]).decode().strip()
             try:
+                run(["docker", "start", container])
                 for attempt in range(60):
-                    ready = subprocess.run(["docker", "exec", name, "sh", "-c",
+                    ready = subprocess.run(["docker", "exec", container, "sh", "-c",
                                             'test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres'],
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     if ready.returncode == 0:
@@ -296,16 +299,17 @@ class Backup:
                     time.sleep(1)
                 else:
                     raise RuntimeError("Temporary restore database did not become ready")
-                run(["docker", "exec", name, "createdb", "-U", "postgres", "editor_restore"])
+                run(["docker", "exec", container, "createdb", "-U", "postgres", "editor_restore"])
                 with (stage / "editor.dump").open("rb") as archive:
-                    run(["docker", "exec", "-i", name, "pg_restore", "-U", "postgres", "-d", "editor_restore",
+                    run(["docker", "exec", "-i", container, "pg_restore", "-U", "postgres", "-d", "editor_restore",
                          "--no-owner", "--no-privileges", "--exit-on-error"], stdin=archive)
-                actual = json.loads(run(["docker", "exec", "-i", name, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                actual = json.loads(run(["docker", "exec", "-i", container, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
                                          "-U", "postgres", "-d", "editor_restore"], input=MANIFEST_SQL.encode()))
                 if actual != expected:
                     raise RuntimeError("Restored problem/working-copy/revision/file references differ from the backup snapshot")
             finally:
-                run(["docker", "rm", "-f", name])
+                # A forced removal can bypass --rm's anonymous-volume cleanup.
+                run(["docker", "rm", "-f", "--volumes", container])
         self.status(last_restore_verified_at=now(), verified_snapshot=latest["id"], verified_files=count, drill_error=None)
         print(json.dumps({"verified_snapshot": latest["short_id"], "verified_files": count, "counts": expected["counts"]}))
 
