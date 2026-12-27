@@ -11,7 +11,7 @@ from pydantic import EmailStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import admin_job_history, service_master
+from . import admin_activity, admin_job_history, service_master
 from .config import get_settings
 from .db import Issue, Job, Problem, Publication, Revision, SharedWorkspace, User, WorkspaceInvitation, session_dependency
 
@@ -34,6 +34,9 @@ router = APIRouter(
     prefix="/api/internal/core-admin", include_in_schema=False,
     dependencies=[Depends(require_core_admin)],
 )
+
+
+router.include_router(admin_activity.router)
 
 
 def grouped(db, column, *conditions):

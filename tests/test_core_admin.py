@@ -102,3 +102,27 @@ def test_core_user_activity_uses_exact_identity_and_only_bounded_metadata(client
     with SessionLocal.begin() as db:
         db.add(User(email="legacy@example.com", display_name="Duplicate", handle="duplicate"))
     assert requested("LEGACY@EXAMPLE.COM") == {"data": []}
+
+
+def test_activity_separates_operations_and_execution(client, problem, monkeypatch):
+    monkeypatch.setattr(get_settings(), "core_admin_token", SecretStr(TOKEN))
+    owner = "66872f1c-a5de-42e6-87c0-c7af8cae5a37"
+    with SessionLocal.begin() as db:
+        project = db.get(Problem, problem)
+        user = db.get(User, project.owner_id)
+        user.central_account_id = owner
+        account = {"account_id": owner, "email": user.email}
+        db.add(Job(problem_id=problem, user_id=user.id, kind="verify", document={"secret": "private-code"},
+                   document_hash="0" * 64, workspace_version=1, revision=0))
+    assert client.post(PREFIX + "/account-history", json={"accounts": [account]}).status_code == 401
+    report = client.post(PREFIX + "/account-history", json={"accounts": [account]}, headers=AUTH).json()["data"]
+    assert report[owner]["projects"] == report[owner]["jobs"] == 1
+    def page(**values):
+        response = client.post(PREFIX + "/activity", json=values, headers=AUTH)
+        assert response.status_code == 200 and "private-code" not in response.text and account["email"] not in response.text
+        return response.json()["data"]
+    assert page(account=account, limit=1)["more"]
+    assert page(account=account, offset=1)["items"]
+    assert page(account=account, kind="execution")["items"][0]["actor"] == owner
+    assert page(kind="operation")["items"][0]["action"] == "project_created"
+    assert not page(account={**account, "account_id": "f92d5369-7c4c-42f6-bf45-dc8255bce4b4"})["items"]
