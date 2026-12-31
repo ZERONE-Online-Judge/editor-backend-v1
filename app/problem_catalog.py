@@ -1,10 +1,17 @@
 """SQL-filtered library pages; never load documents outside the current page."""
 from sqlalchemy import String, and_, case, cast, func, or_, select
 
-from .db import Access, Folder, Placement, Problem, SharedPlacement, SharedWorkspace, User, WorkingCopy, WorkspaceMember
+from .db import Access, Folder, ImportSource, Placement, Problem, SharedPlacement, SharedWorkspace, User, WorkingCopy, WorkspaceMember
 from .folder_access import problem_access_context, workspace_ids
 from .pagination import page_rows
 from .permissions import EDIT
+
+
+def in_library():
+    # Management drafts reopen from the admin list, separately from personal projects.
+    return ~select(ImportSource.problem_id).where(
+        ImportSource.problem_id == Problem.id, ImportSource.kind == "managed"
+    ).exists()
 
 
 def catalog(db, user, serialize, *, page=1, page_size=20, location="all", scope="all", q="", deleted=False):
@@ -16,6 +23,8 @@ def catalog(db, user, serialize, *, page=1, page_size=20, location="all", scope=
         .outerjoin(SharedPlacement, SharedPlacement.problem_id == Problem.id)
         .outerjoin(Folder, Folder.id == SharedPlacement.folder_id)
         .where(Problem.deleted == deleted, or_(Access.problem_id.is_not(None), inherited)))
+    if not deleted:
+        query = query.where(in_library())
     # This is a grouped count over IDs/placements, not a load of all projects.
     counts = db.execute(query.with_only_columns(folder, func.count()).group_by(folder)).all()
     navigation = {"total": sum(count for _, count in counts),

@@ -4,7 +4,7 @@ import json
 import shlex
 from fastapi import HTTPException
 from sqlalchemy import select
-from .db import Access, Blob, Problem, WorkingCopy, now
+from .db import Access, Blob, ImportSource, Problem, WorkingCopy, now
 from .schema import Document
 from .folder_access import effective_access
 from .execution_limits import MAX_TESTS_PER_SET
@@ -16,6 +16,12 @@ def fail(code: str, message: str, status: int = 400, **details):
 
 def document_hash(doc):
     return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def require_shareable(db, problem_id):
+    origin = db.get(ImportSource, problem_id)
+    if origin and origin.kind == "managed":
+        fail("managed_problem", "관리자 수정본은 다른 계정이나 공유 폴더에 공유할 수 없습니다.", 403)
 
 
 def authorize(db, problem_id, user, write=False, owner=False, allow_deleted=False, permission=None):
@@ -30,6 +36,8 @@ def authorize(db, problem_id, user, write=False, owner=False, allow_deleted=Fals
     if permission:
         from .permissions import require
         require(access, permission)
+        if permission == "manage_access":
+            require_shareable(db, problem_id)
     from .catalog_migration import migrate_project
     migrate_project(db, problem)
     from .archive import record_access

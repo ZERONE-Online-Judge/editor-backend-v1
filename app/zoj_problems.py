@@ -50,7 +50,7 @@ def publications(problem_id: str = Path(pattern=problem_id_pattern), user: User 
     origin = db.get(ImportSource, problem_id)
     if origin and origin.kind in ("review", "revision"):
         return {"configured": True, "review_only": True, "requests": [], "targets": []}
-    pinned = origin and origin.kind == "published"
+    pinned = origin and origin.kind in ("published", "managed")
     query = urlencode({"source_problem_id": problem_id})
     result = remote("GET", f"{bridge_path}?{query}", user, timeout=15, purpose=PROBLEMS_BRIDGE_PURPOSE)
     if pinned:
@@ -69,7 +69,7 @@ def request_publication(values: PublicationRequest, problem_id: str = Path(patte
         fail("problems_not_configured", "ZOJ Problems 전송 연결이 아직 설정되지 않았습니다.", 503)
     job, path, sha = verified_package(problem_id, values.job_id, user, db)
     origin = db.get(ImportSource, problem_id)
-    if origin and origin.kind == "published" and (
+    if origin and origin.kind in ("published", "managed") and (
         str(values.target_problem_id) != origin.reference or values.expected_revision != origin.revision
     ):
         fail("wrong_publication_base", "가져온 문제 번호와 버전으로만 수정 요청을 보낼 수 있습니다.", 409)

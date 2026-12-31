@@ -128,9 +128,11 @@ def require_transfer_copy(problem, user, db):
         fail("commit_required", "변경사항을 먼저 커밋한 뒤 검증 패키지를 준비하세요.", 409)
 
 
-def verified_package(problem_id, job_id, user, db):
+def verified_package(problem_id, job_id, user, db, *, contest=False):
     problem, _ = authorize(db, problem_id, user, permission="publish")
     origin = db.get(ImportSource, problem_id)
+    if contest and origin and origin.kind == "managed":
+        fail("managed_problem", "관리자 수정본은 원래 문제집 번호로만 전송할 수 있습니다.", 403)
     if origin and origin.kind in ("review", "revision"):
         fail("review_only", "검토용 작업본은 전송할 수 없습니다. 검토 화면에서 심사를 완료하세요.", 403)
     job = db.get(Job, job_id)
@@ -158,7 +160,7 @@ def verified_package(problem_id, job_id, user, db):
 
 @router.post("/problems/{problem_id}/publish-zoj")
 def publish(problem_id: str, values: Publish, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
-    job, path, sha = verified_package(problem_id, values.job_id, user, db)
+    job, path, sha = verified_package(problem_id, values.job_id, user, db, contest=True)
     operation = hashlib.sha256("\n".join([user.id, job.id, values.contest_id, values.division_id, values.problem_code]).encode()).hexdigest()[:32]
     row = db.get(Publication, operation)
     if not row:
@@ -201,13 +203,13 @@ class PackageUpdate(UpdatePreview):
 
 @router.post("/problems/{problem_id}/zoj-updates:preview")
 def preview_update(problem_id: str, values: UpdatePreview, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
-    _, path, sha = verified_package(problem_id, values.job_id, user, db)
+    _, path, sha = verified_package(problem_id, values.job_id, user, db, contest=True)
     return remote("POST", f"/api/editor/contests/{values.contest_id}/problems/{values.target_problem_id}/package-updates:preview", user, path, sha)
 
 
 @router.post("/problems/{problem_id}/zoj-updates")
 def update_package(problem_id: str, values: PackageUpdate, user: User = Depends(current_user), db: Session = Depends(session_dependency)):
-    job, path, sha = verified_package(problem_id, values.job_id, user, db)
+    job, path, sha = verified_package(problem_id, values.job_id, user, db, contest=True)
     if sha != values.archive_sha256:
         fail("package_update_archive_changed", "패키지가 변경되었습니다. 변경 내용을 다시 확인하세요.", 409)
     query = urlencode({"target_hash": values.target_hash, "reason": values.reason,

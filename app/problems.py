@@ -62,7 +62,14 @@ def problem_json(db, problem, user, context=None):
 
 @router.get("")
 def list_problems(deleted: bool = False, q: str = "", user: User = Depends(current_user), db: Session = Depends(session_dependency)):
-    rows = db.scalars(select(Problem).where((Problem.id.in_(select(Access.problem_id).where(Access.user_id == user.id))) | (Problem.id.in_(visible_problem_ids(db, user.id)))).where(Problem.deleted == deleted).order_by(Problem.updated_at.desc())).all()
+    from .problem_catalog import in_library
+    query = select(Problem).where(
+        Problem.id.in_(select(Access.problem_id).where(Access.user_id == user.id))
+        | Problem.id.in_(visible_problem_ids(db, user.id))
+    ).where(Problem.deleted == deleted)
+    if not deleted:
+        query = query.where(in_library())
+    rows = db.scalars(query.order_by(Problem.updated_at.desc())).all()
     context = problem_access_context(db, [p.id for p in rows], user.id)
     result = [problem_json(db, p, user, context) for p in rows]
     if q:
@@ -118,7 +125,10 @@ def get_problem(problem_id: str, user: User = Depends(current_user), db: Session
     source = db.get(ImportSource, problem_id) if problem.owner_id == user.id else None
     origin = ({"kind": source.kind, "reference": source.reference, "revision": source.revision}
               if source else None)
-    return {"problem": problem_json(db, problem, user), "document": doc, "import_source": origin,
+    info = problem_json(db, problem, user)
+    if source and source.kind == "managed":
+        info["can_manage_access"] = False
+    return {"problem": info, "document": doc, "import_source": origin,
             "version": wc.version, "base_revision": wc.base_revision,
             "document_hash": document_hash(doc), "cautions": cautions(doc),
             "limits": public_limits(get_settings()),

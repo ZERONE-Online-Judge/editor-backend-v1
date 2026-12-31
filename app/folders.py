@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from .auth import current_user
 from .db import Access, Folder, Placement, Problem, SharedPlacement, SharedWorkspace, User, session_dependency
-from .domain import authorize, fail
+from .domain import authorize, fail, require_shareable
 from .folder_access import workspace_ids, workspace_role, workspace_roles, shared_folder, workspace_permissions
 from .schema import Strict
 
@@ -174,6 +174,7 @@ def move_problems(values: MoveProblems, user: User = Depends(current_user), db: 
         target_scope = destination.workspace_id if destination else None
         source_scope = source.workspace_id if source else None
         if source_scope != target_scope and (source_scope or target_scope):
+            require_shareable(db, pid)
             if problem.owner_id != user.id:
                 fail("share_owner_required", "공유 범위를 바꾸는 이동은 문제 소유자만 할 수 있습니다.", 403)
             if not values.share_confirmed:

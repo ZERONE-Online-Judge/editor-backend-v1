@@ -63,6 +63,9 @@ def download(source, user, target, limit):
                     pattern = r"[a-f0-9]{32}" if kind == "revision" else r"[1-9][0-9]{0,18}"
                     if kind not in ("review", "revision", "published") or not re.fullmatch(pattern, ref) or not 0 <= revision <= 2**31-1:
                         raise ValueError("invalid source")
+                    # Only the signed Problems bridge can mark a management import.
+                    if kind == "published" and response.headers.get("x-zoj-workspace") == "managed":
+                        kind = "managed"
                     origin = ImportSource(kind=kind, reference=ref, revision=revision)
                 for block in response.iter_bytes(1024**2):
                     if target.tell() + len(block) > limit:
@@ -85,7 +88,7 @@ def open_source(db, user, target, origin):
             fail("invalid_source", "에디터에서 열 수 없는 문제 정보입니다.")
     # Deduplicate only after reauthorizing and receiving the current version.
     # A review always opens the submitted candidate, never an edited draft.
-    if origin.kind in ("contest", "published"):
+    if origin.kind in ("contest", "published", "managed"):
         identity = f"{user.id}/{origin.kind}/{origin.reference}/{origin.revision}".encode()
         if origin.kind == "contest":
             identity += manifest
@@ -101,6 +104,8 @@ def open_source(db, user, target, origin):
         return restore_package(target, values, None, user, db, origin=origin)
     except IntegrityError:
         db.rollback()
+        if origin.kind == "managed":
+            fail("import_in_progress", "같은 문제를 열고 있습니다. 관리자 목록에서 다시 열어 주세요.", 409)
         fail("import_in_progress", "같은 자료를 이미 가져왔습니다. 내 문제에서 확인하세요.", 409)
 
 
