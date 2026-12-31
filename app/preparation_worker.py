@@ -20,6 +20,7 @@ from .config import MAX_PREPARATION_SLOTS, get_settings
 from .execution_protocol import MAX_WIRE_BYTES, TOOL_KINDS, validate_payload, validate_result
 from .judge_catalog import CATALOG_DIGEST
 from .parallel import memory_budget, MEMORY_BUDGET_BYTES
+from .preparation_monitor import BUILDS, Monitor
 from .preparation_rpc import SOCKET, receive, send, reservation
 from .sandbox import Sandbox
 from .workspace_cleanup import recover, require_ready
@@ -191,18 +192,30 @@ class Handler(socketserver.BaseRequestHandler):
                 raise ValueError("invalid role or revision")
             # Admit before reading large payloads. Leave capacity for validation
             # when many projects simultaneously request compilation.
-            entry = acquire(server.build_slots, check) if role in ("compile", "package-build") else nullcontext()
             charge = header["reservation"]
             if type(charge) is not int or not MIB <= charge <= MEMORY_BUDGET_BYTES:
                 raise ValueError("invalid memory reservation")
-            with entry, acquire(server.slots, check), memory_budget(charge, check, capacity=server.memory_capacity):
+            monitor = server.monitor
+            building = role in BUILDS
+            with (
+                monitor.track(role) as task,
+                acquire(server.build_slots, check) if building else nullcontext(),
+                monitor.held(task, build=True) if building else nullcontext(),
+                acquire(server.slots, check),
+                monitor.held(task),
+                memory_budget(charge, check, capacity=server.memory_capacity),
+            ):
+                require_ready(get_settings().work_dir)
+                monitor.stage(task, "receiving")
                 send(sock, {"revision": server.revision}, 512)
                 value = receive(sock, min(MAX_WIRE_BYTES, charge), check)
                 total = validate_tool(role, value)
                 if reservation(value) != charge:
                     raise ValueError("incorrect memory reservation")
+                monitor.stage(task, "running")
                 result, hit = server.cache.get(role, value, server.revision, check,
                     lambda: server.run_tool(value, total, check))
+                monitor.stage(task, "sending")
                 validate_result(result, value["config"])
                 check()
                 sock.settimeout(45)
@@ -252,6 +265,7 @@ class Worker(socketserver.ThreadingUnixStreamServer):
         self.build_slots = threading.BoundedSemaphore(settings.preparation_build_slots)
         self.memory_capacity = settings.preparation_memory_mib * MIB
         self.cache = BuildCache()
+        self.monitor = Monitor(settings, self.slots)
         path = Path(SOCKET)
         if path.exists():
             if not stat.S_ISSOCK(path.lstat().st_mode):
@@ -285,7 +299,11 @@ def main():
         settings = get_settings()
         LOG.info("preparation ready, slots=%s builds=%s memory_mib=%s", settings.preparation_slots,
                  settings.preparation_build_slots, settings.preparation_memory_mib)
-        server.serve_forever()
+        server.monitor.start()
+        try:
+            server.serve_forever()
+        finally:
+            server.monitor.stop.set()
     metadata.client.close()
 
 

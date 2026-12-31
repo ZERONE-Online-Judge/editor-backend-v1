@@ -57,6 +57,7 @@ x-api: &api
     EDITOR_RELEASE_SHA: ${EDITOR_BACKEND_SHA:-legacy}
     EDITOR_ZOJ_PUBLIC_ORIGIN: ${EDITOR_ZOJ_PUBLIC_ORIGIN:-https://zoj.kr}
   volumes: &data-volumes
+    - preparation-status:/run/zoj-preparation-status:ro
     - ${EDITOR_STORAGE_ROOT:-/srv/zoj-editor}/data:/data
     # Public CA certificates for private HTTPS services.
     - ${EDITOR_STORAGE_ROOT:-/srv/zoj-editor}/certs:/certs:ro
@@ -207,6 +208,8 @@ services:
     profiles: [images]
 
 volumes:
+  preparation-status:
+    name: zoj-editor-preparation-status
   preparation-rpc:
     name: zoj-editor-preparation-rpc
     external: ${EDITOR_PREPARATION_ENABLED:-false}

@@ -35,6 +35,7 @@ services:
       - /usr/bin/docker:/usr/bin/docker:ro
       - rpc:/run/zoj-preparation
       - state:/state
+      - preparation-status:/run/zoj-preparation-status
     healthcheck:
       test: [CMD, python, -B, -c, "from app.preparation_rpc import request; request(lambda: None)"]
       interval: 15s
@@ -45,3 +46,5 @@ volumes:
   rpc:
     name: zoj-editor-preparation-rpc
   state: {}
+  preparation-status:
+    name: zoj-editor-preparation-status

@@ -153,3 +153,9 @@ router.add_api_route("/projects", service_master.list_problems, methods=["GET"])
 router.add_api_route("/projects/{problem_id}", service_master.problem_detail, methods=["GET"])
 router.add_api_route("/jobs", admin_job_history.list_jobs, methods=["GET"])
 router.add_api_route("/jobs/{job_id}", admin_job_history.get_job, methods=["GET"])
+
+
+@router.get("/preparation")
+def preparation(db: Annotated[Session, Depends(session_dependency)], compact: bool = False):
+    from .admin_preparation import overview
+    return overview(db, compact)
