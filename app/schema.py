@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 ProgrammingLanguage = Literal[tuple(ACTIVE_LANGUAGES)]
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, model_serializer
 from .execution_limits import MAX_TESTS_PER_SET
+from .native_editor import MAX_SAMPLE_NOTE_LENGTH
 
 
 class Strict(BaseModel):
@@ -157,7 +158,7 @@ class Test(Strict):
     command: str = Field(default="", max_length=4096)
     group: str = Field(default="", max_length=64)
     points: float = Field(default=0, ge=0, le=1e9)
-    description: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=MAX_SAMPLE_NOTE_LENGTH)
     sample: bool = False
     statement_input: str | None = Field(default=None, max_length=65536)
     statement_output: str | None = Field(default=None, max_length=65536)
@@ -173,6 +174,9 @@ class Test(Strict):
         return value
     @model_validator(mode="after")
     def valid_test(self):
+        # Sample descriptions are also the public explanation for the example.
+        if not self.sample and len(self.description) > 200:
+            raise ValueError("Test descriptions must be at most 200 characters")
         if not self.input_sha and not self.command:
             raise ValueError("Provide input or a generator command")
         return self

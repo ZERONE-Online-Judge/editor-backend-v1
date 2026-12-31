@@ -6,6 +6,15 @@ from app.sandbox import SandboxError
 from app.domain import expanded_tests
 
 
+def test_long_sample_explanation_survives_editor_validation():
+    sample = dict(index=1, command='gen', sample=True, description='가' * 2000)
+    assert EditorTest(**sample).model_dump()['description'] == sample['description']
+    with pytest.raises(ValueError):
+        EditorTest(**{**sample, 'description': sample['description'] + '나'})
+    with pytest.raises(ValueError, match='200 characters'):
+        EditorTest(**{**sample, 'sample': False, 'description': '가' * 201})
+
+
 def test_display_values_are_independent_and_empty_is_a_real_override(monkeypatch):
     monkeypatch.setattr('app.statement_samples.read_blob',lambda sha: b'original\n')
     row={'input_sha':'input','answer_sha':'answer','statement_input':'shown\n','statement_output':''}
