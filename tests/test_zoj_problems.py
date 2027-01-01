@@ -157,8 +157,13 @@ def test_publication_source_uses_the_signed_account_and_verified_contest_history
         assert sent[-1]["contest_id"] == [contest_id]
         assert sent[-1]["credit_author"] == [str(flag).lower()]
     for invalid in ({"credit_author": "true"}, {"credit_author": False},
+                    {"author_handles": ["writer", "writer"]}, {"reviewer_handles": ["a@b.com"]},
+                    {"reviewer_handles": ["tester"], "target_problem_id": 80, "expected_revision": 1},
                     {"credit_author": True, "target_problem_id": 80, "expected_revision": 1}):
         assert owner.post(endpoint, json={"job_id": job_id, **invalid}).status_code == 422
+    assert owner.post(endpoint, json={"job_id": job_id, "contest_id": contest_id, "credit_author": False,
+                                      "author_handles": ["alice", "bob"], "reviewer_handles": ["bob", "chris"]}).status_code == 200
+    assert sent[-1]["author_handles"] == ["alice,bob"] and sent[-1]["reviewer_handles"] == ["bob,chris"]
     url = "https://example.org/?id=1&title=a"
     assert owner.post(endpoint, json={"job_id": job_id, "contest_title": "Cup", "source_url": url}).status_code == 200
     assert sent[-1]["source_url"] == [url]
@@ -168,6 +173,20 @@ def test_publication_source_uses_the_signed_account_and_verified_contest_history
     assert owner.post(endpoint, json={"job_id": job_id, "contest_title": "Other"}).status_code == 409
     assert owner.post(endpoint, json={"job_id": job_id}).status_code == 200
     assert sent[-1]["contest_id"] == [contest_id]
+
+
+def test_contributor_lookup_only_returns_handles(owner, problem, monkeypatch):
+    from app import zoj_problems
+    def lookup(method, path, user, **kwargs):
+        assert method == "GET"
+        assert path == f"{zoj_problems.bridge_path}?source_problem_id={problem}&contributor_prefix=te"
+        assert kwargs["purpose"] == zoj_problems.PROBLEMS_BRIDGE_PURPOSE
+        return {"handles": ["test", "testing"], "private": "omitted"}
+    monkeypatch.setattr(zoj_problems, "remote", lookup)
+    route = f"/api/problems/{problem}/zoj-problems-contributors"
+    assert owner.get(route, params={"prefix": "te"}).json() == {"handles": ["test", "testing"]}
+    for prefix in ("", "a", "a@example.org", "%_"):
+        assert owner.get(route, params={"prefix": prefix}).status_code == 422
 
 
 @pytest.mark.parametrize("target", [17, "17"])

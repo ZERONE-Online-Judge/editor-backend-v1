@@ -1,8 +1,9 @@
 """Request public problem review from the independent ZOJ Problems service."""
+from typing import Annotated
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Query
 from pydantic import Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,6 +20,7 @@ router = APIRouter(prefix="/api/problems", tags=["ZOJ Problems publication"])
 bridge_path = "/api/editor/problems/publication-requests"
 update_bridge_path = "/api/editor/problems/publication-updates"
 problem_id_pattern = r"^[a-f0-9]{32}$"
+Handle = Annotated[str, Field(pattern=r"^[a-z0-9_.]{3,24}$")]
 
 
 class PublicationRequest(Strict):
@@ -27,6 +29,8 @@ class PublicationRequest(Strict):
     contest_id: UUID | None = None
     source_url: str | None = Field(default=None, max_length=1000)
     credit_author: bool | None = Field(default=None, strict=True)
+    author_handles: list[Handle] = Field(default_factory=list, max_length=50)
+    reviewer_handles: list[Handle] = Field(default_factory=list, max_length=50)
     target_problem_id: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     expected_revision: int | None = Field(default=None, ge=1, le=2**31 - 1, strict=True)
 
@@ -52,8 +56,12 @@ class PublicationRequest(Strict):
     def paired_target(self):
         if (self.target_problem_id is None) != (self.expected_revision is None):
             raise ValueError("수정할 공개 문제와 확인한 버전을 함께 선택해 주세요.")
+        for group in (self.author_handles, self.reviewer_handles):
+            if len(group) != len(set(group)):
+                raise ValueError("같은 역할에 같은 기여자를 두 번 등록할 수 없습니다.")
         if self.target_problem_id is not None and (self.contest_title or self.contest_id
-                                                   or self.source_url is not None or self.credit_author is not None):
+                                                   or self.source_url is not None or self.credit_author is not None
+                                                   or self.author_handles or self.reviewer_handles):
             raise ValueError("수정 요청에서는 기존 출처와 기여자가 유지됩니다.")
         if self.contest_id and (self.contest_title or self.source_url is not None):
             raise ValueError("ZOJ 대회 정보는 대회에서 가져옵니다.")
@@ -100,6 +108,16 @@ def publications(problem_id: str = Path(pattern=problem_id_pattern), user: User 
             "requests": [*result["requests"], *updates["requests"]], "targets": updates["targets"]}
 
 
+@router.get("/{problem_id}/zoj-problems-contributors")
+def find_contributors(problem_id: str = Path(pattern=problem_id_pattern),
+                      prefix: str = Query(pattern=r"^[a-z0-9_.]{2,24}$"),
+                      user: User = Depends(current_user), db: Session = Depends(session_dependency)):
+    authorize(db, problem_id, user, permission="publish")
+    query = urlencode({"source_problem_id": problem_id, "contributor_prefix": prefix})
+    result = remote("GET", f"{bridge_path}?{query}", user, timeout=10, purpose=PROBLEMS_BRIDGE_PURPOSE)
+    return {"handles": result.get("handles", [])}
+
+
 @router.post("/{problem_id}/zoj-problems-publications")
 def request_publication(values: PublicationRequest, problem_id: str = Path(pattern=problem_id_pattern),
                         user: User = Depends(current_user), db: Session = Depends(session_dependency)):
@@ -135,7 +153,11 @@ def request_publication(values: PublicationRequest, problem_id: str = Path(patte
         if values.source_url:
             params["source_url"] = values.source_url
     if values.credit_author is not None:
-        if not values.credit_author and "contest_title" not in params:
+        if not values.credit_author and not values.author_handles and "contest_title" not in params:
             fail("source_required", "직접 제작한 문제가 아니면 대회 출처를 선택해 주세요.", 422)
         params["credit_author"] = "true" if values.credit_author else "false"
+    if values.author_handles:
+        params["author_handles"] = ",".join(values.author_handles)
+    if values.reviewer_handles:
+        params["reviewer_handles"] = ",".join(values.reviewer_handles)
     return remote("POST", f"{target}?{urlencode(params)}", user, path, sha, purpose=PROBLEMS_BRIDGE_PURPOSE)
