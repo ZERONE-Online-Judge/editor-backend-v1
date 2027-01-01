@@ -9,6 +9,23 @@ TOKEN = "editor-core-admin-bridge-test-token-123"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
+def test_storage_reports_only_editor_data_filesystem(client, monkeypatch):
+    import shutil
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "core_admin_token", SecretStr(TOKEN))
+    assert client.get(PREFIX + "/overview").status_code == 401
+    usage = shutil.disk_usage(settings.data_dir)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage if path == settings.data_dir else None)
+    assert client.get(PREFIX + "/overview", headers=AUTH).json()["data"]["storage"] == {"data_disk": usage._asdict()}
+
+    def unavailable(_path):
+        raise OSError
+
+    monkeypatch.setattr(shutil, "disk_usage", unavailable)
+    assert client.get(PREFIX + "/overview", headers=AUTH).json()["data"]["storage"] == {}
+
+
 def test_core_bridge_keeps_existing_editor_metadata_and_job_projection(client, problem, monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "core_admin_token", None)

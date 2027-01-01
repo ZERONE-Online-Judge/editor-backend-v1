@@ -1,6 +1,7 @@
 """Editor operations routed through the Core service master console."""
 
 import hmac
+import shutil
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 from uuid import UUID
@@ -37,6 +38,14 @@ router = APIRouter(
 
 
 router.include_router(admin_activity.router)
+
+
+def storage():
+    try:
+        usage = shutil.disk_usage(get_settings().data_dir)
+    except OSError:
+        return {}
+    return {"data_disk": {"total": usage.total, "used": usage.used, "free": usage.free}}
 
 
 def grouped(db, column, *conditions):
@@ -112,7 +121,7 @@ def overview(db: Annotated[Session, Depends(session_dependency)], days: Annotate
             )
         ],
     }
-    return {"data": {"service": "editor", "generated_at": now.isoformat(), "window_days": days,
+    return {"data": {"service": "editor", "storage": storage(), "generated_at": now.isoformat(), "window_days": days,
                      "summary": summary, "breakdowns": breakdowns, "series": series, "recent": recent}}
 
 
