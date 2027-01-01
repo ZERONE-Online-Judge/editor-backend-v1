@@ -3,7 +3,7 @@ import pytest
 
 from app import worker
 from app.config import get_settings
-from app.db import Access, Job, JobNotice, Problem, SessionLocal, User, now
+from app.db import Access, ImportSource, Job, JobNotice, Problem, SessionLocal, User, now
 from app.inbox_protocol import InboxRequest
 
 
@@ -47,6 +47,14 @@ def test_inbox_completion(owner, problem, monkeypatch, fail):
     assert feed["items"][0]["title"] == ("풀이 검증 실패" if fail else "풀이 검증 완료")
     assert feed["items"][0]["href"] == f"/problems/{problem}/invocations?job={job.id}"
     assert "private" not in str(feed)
+    assert feed["items"][0]["body"] == "두 수의 합 · a-plus-b"
+    with SessionLocal() as db:
+        db.get(Problem, problem).slug = "zoj-" + "a"*32
+        db.add(ImportSource(problem_id=problem, kind="managed", reference="80", revision=2))
+        db.commit()
+    item = send().json()["items"][0]
+    assert item["body"] == "두 수의 합 · #00080"
+    assert item["problem_code"] == "zoj-" + "a"*32
     for action, count in [("dismiss", 0), ("unread", 1), ("read-all", 0)]:
         assert send(action).status_code == 200
         assert send().json()["unread_count"] == count

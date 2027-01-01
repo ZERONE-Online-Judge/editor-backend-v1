@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from . import admin_job_history
 from .db import Issue, Job, Problem, Publication, Revision, User, session_dependency
+from .problem_identity import problem_label, published_number
 
 router = APIRouter()
 Db = Annotated[Session, Depends(session_dependency)]
@@ -95,14 +96,18 @@ def activity(body: LogRequest, db: Db):
                               Job.kind + literal(" · ") + Job.status, "execution"))
     log = union_all(*sources).subquery()
     title = Problem.document["info"]["name"].as_string() if body.titles else literal(None)
-    rows = db.execute(select(log, User.central_account_id, title.label("title"))
+    identity = [Problem.slug, published_number()] if body.titles else [literal("").label("slug"),
+                                                                      literal(None).label("published_number")]
+    rows = db.execute(select(log, User.central_account_id, title.label("title"), *identity)
                       .join(User, User.id == log.c.actor).join(Problem, Problem.id == log.c.project)
                       .order_by(log.c.at.desc(), log.c.action, log.c.project, log.c.ref)
                       .offset(body.offset).limit(body.limit + 1)).all()
     return {"data": {"more": len(rows) > body.limit, "items": [
         {"id": f"{row.action}-{row.project}-{row.ref}", "kind": row.kind, "action": row.action,
          "actor": row.central_account_id, "occurred_at": row.at,
-         "context": " · ".join(filter(None, [admin_job_history.safe_text(row.title, 120) if row.title else None,
+         **({"problem_code": code} if code else {}),
+         "context": " · ".join(filter(None, [label if body.titles else None,
                                                f"#{row.ref}" if row.action == "revision_saved" else None, row.status]))}
         for row in rows[:body.limit]
+        for label, code in [problem_label(admin_job_history.safe_text(row.title, 120), row.slug, row.published_number)]
     ]}}

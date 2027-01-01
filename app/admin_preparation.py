@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from . import preparation_monitor
 from .db import Job, Problem
+from .problem_identity import published_number
 
 
 class Incident(BaseModel):
@@ -74,6 +75,7 @@ def overview(db, compact=False):
     for status in ("running", "queued"):
         total = db.scalar(select(func.count()).select_from(Job).where(Job.status == status))
         query = (select(Job.id, Job.kind, Problem.slug, Job.status, Job.started_at, Job.created_at,
+                        Problem.document["info"]["name"].as_string().label("problem_name"), published_number(),
                         Job.heartbeat_at, Job.result["progress"].label("progress"),
                         state["phase"].label("phase"), state["current"].label("current"),
                         state["total"].label("total"))

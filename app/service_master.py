@@ -16,6 +16,7 @@ from .domain import fail
 from .folder_access import merge_access
 from .pagination import page_rows
 from .permissions import editing
+from .problem_identity import published_number
 
 router = APIRouter(prefix="/api/service-master", tags=["service master"],
                    dependencies=[Depends(require_service_master)])
@@ -49,7 +50,7 @@ def metadata_query():
     owner = aliased(User)
     activity = activity_query()
     return select(
-        Problem.id, Problem.slug, Problem.document["info"]["name"].as_string().label("name"),
+        Problem.id, Problem.slug, Problem.document["info"]["name"].as_string().label("name"), published_number(),
         Problem.deleted, Problem.created_at, Problem.updated_at, Problem.revision,
         owner.id.label("owner_id"), owner.email.label("owner_email"),
         owner.public_handle.label("owner_handle"), owner.public_account_label.label("owner_name"),
@@ -103,7 +104,7 @@ def build_items(db, rows, editors):
     for row in rows:
         owner = {"id": row.owner_id, "email": row.owner_email,
                  "handle": row.owner_handle, "display_name": row.owner_name}
-        items.append({"id": row.id, "slug": row.slug, "name": row.name,
+        items.append({"id": row.id, "slug": row.slug, "name": row.name, "published_number": row.published_number,
             "deleted": row.deleted, "owner": owner, "created_at": row.created_at,
             "updated_at": row.updated_at, "revision": row.revision,
             "last_activity_at": row.last_activity_at,

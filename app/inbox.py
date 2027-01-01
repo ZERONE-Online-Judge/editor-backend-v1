@@ -6,6 +6,7 @@ from .config import get_settings
 from .db import Access, Job, JobNotice, Problem, User, now, session_dependency
 from .folder_access import visible_problem_ids
 from .inbox_protocol import InboxRequest
+from .problem_identity import problem_label, published_number
 
 router = APIRouter()
 TITLES = {"verify": "풀이 검증", "validator-tests": "입력 검증기 테스트",
@@ -58,12 +59,14 @@ def inbox(query: InboxRequest, request: Request, db=Depends(session_dependency))
         return {"updated_count": count}
     total, unread = db.execute(select(func.count(), func.count(case((JobNotice.is_read.is_(False), 1))))
                                .select_from(JobNotice).where(*filters)).one()
-    rows = db.execute(select(JobNotice, Job.kind, Problem.id, Problem.slug)
+    rows = db.execute(select(JobNotice, Job.kind, Problem.id, Problem.slug,
+                             Problem.document["info"]["name"].as_string(), published_number())
                       .join(Job, Job.id == JobNotice.job_id).join(Problem, Job.problem_id == Problem.id)
                       .where(*filters).order_by(JobNotice.created_at.desc(), JobNotice.job_id.desc())
                       .offset(query.offset).limit(query.limit)) if total else []
     return {"total_count": total, "unread_count": unread, "items": [
         {"id": notice.job_id, "type": "verification", "title": f"{TITLES[kind]} {notice.outcome}",
-         "body": slug, "href": f"/problems/{pid}/invocations?job={notice.job_id}",
+         "body": body, "problem_code": code, "href": f"/problems/{pid}/invocations?job={notice.job_id}",
          "created_at": notice.created_at * 1000, "read": notice.is_read, "dismissed": notice.dismissed}
-        for notice, kind, pid, slug in rows]}
+        for notice, kind, pid, slug, name, number in rows
+        for body, code in [problem_label(name, slug, number)]]}

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from . import admin_activity, admin_job_history, service_master
 from .config import get_settings
+from .problem_identity import problem_label, published_number
 from .db import Issue, Job, Problem, Publication, Revision, SharedWorkspace, User, WorkspaceInvitation, session_dependency
 
 
@@ -143,7 +144,8 @@ def user_activity(
         user_id = legacy[0].id
 
     rows = db.execute(
-        select(Job.id, Job.kind, Job.created_at, Problem.document["info"]["name"].as_string(), Problem.slug)
+        select(Job.id, Job.kind, Job.created_at, Problem.document["info"]["name"].as_string(), Problem.slug,
+               published_number())
         .join(Problem, Problem.id == Job.problem_id)
         .where(Job.user_id == user_id)
         .order_by(Job.created_at.desc(), Job.id.desc())
@@ -151,8 +153,9 @@ def user_activity(
     )
     return {"data": [
         {"id": ident, "action": kind, "occurred_at": created_at,
-         "context": admin_job_history.safe_text(name or slug, 120)}
-        for ident, kind, created_at, name, slug in rows
+         "context": label, **({"problem_code": code} if code else {})}
+        for ident, kind, created_at, name, slug, number in rows
+        for label, code in [problem_label(admin_job_history.safe_text(name, 120), slug, number)]
     ]}
 
 

@@ -25,6 +25,7 @@ from .domain import fail
 from .job_categories import JobCategory, category_condition, job_category
 from .job_errors import readable_result
 from .job_outcomes import summarize
+from .problem_identity import published_number
 
 PURPOSE = "zoj-editor-admin-history-v1"
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -258,7 +259,8 @@ def job_json(row, *, detail=False):
     progress = result.get("progress", 0)
     progress = max(0, min(100, progress)) if type(progress) in {int, float} and math.isfinite(progress) else 0
     value = {"id": job.id, "name": safe_text(options.get("name", ""), 120),
-             "problem_id": job.problem_id, "problem": {"id": job.problem_id, "slug": job.slug, "name": job.problem_name or job.slug, "deleted": job.deleted},
+             "problem_id": job.problem_id, "problem": {"id": job.problem_id, "slug": job.slug, "name": job.problem_name or job.slug,
+                                                       "published_number": job.published_number, "deleted": job.deleted},
              "requester": {"id": job.user_id, "display_name": job.requester_name, "handle": job.requester_handle, "email": job.requester_email},
              "requested_by": job.user_id, "kind": job.kind,
              "category": job_category(SimpleNamespace(kind=job.kind, options=options, result=result)), "status": job.status,
@@ -295,7 +297,7 @@ def query_jobs(*, detail=False, dialect=None, jobs=Job):
     # Snapshot documents are intentionally excluded. Only public problem
     # metadata and the requesting actor accompany each page of job evidence.
     fields = [jobs.id, jobs.problem_id, jobs.user_id, jobs.kind, jobs.status, jobs.revision, jobs.workspace_version,
-              jobs.created_at, jobs.started_at, jobs.finished_at, Problem.slug,
+              jobs.created_at, jobs.started_at, jobs.finished_at, Problem.slug, published_number(),
               Problem.document["info"]["name"].as_string().label("problem_name"), Problem.deleted,
               User.public_account_label.label("requester_name"), User.public_handle.label("requester_handle"), User.email.label("requester_email")]
     if detail:

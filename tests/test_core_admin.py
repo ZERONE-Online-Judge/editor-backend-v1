@@ -103,7 +103,7 @@ def test_core_user_activity_uses_exact_identity_and_only_bounded_metadata(client
     entries = response.json()["data"]
     assert [entry["id"] for entry in entries] == [f"{index:032x}" for index in range(26, 1, -1)]
     assert entries[0] == {
-        "id": f"{26:032x}", "action": "verify", "occurred_at": 113, "context": "두 수의 합",
+        "id": f"{26:032x}", "action": "verify", "occurred_at": 113, "context": "두 수의 합 · a-plus-b",
     }
     for forbidden in ("must-not-leave-editor", "private-job-output", TOKEN):
         assert forbidden not in response.text
@@ -112,7 +112,7 @@ def test_core_user_activity_uses_exact_identity_and_only_bounded_metadata(client
         return client.get(path, headers=AUTH, params={"account_id": unknown_id, "email": email}).json()
 
     assert requested("LEGACY@EXAMPLE.COM") == {"data": [{
-        "id": f"{27:032x}", "action": "verify", "occurred_at": 113, "context": "두 수의 합",
+        "id": f"{27:032x}", "action": "verify", "occurred_at": 113, "context": "두 수의 합 · a-plus-b",
     }]}
     assert requested("other@example.com") == {"data": []}
     assert requested("legac@example.com") == {"data": []}
@@ -141,5 +141,7 @@ def test_activity_separates_operations_and_execution(client, problem, monkeypatc
     assert page(account=account, limit=1)["more"]
     assert page(account=account, offset=1)["items"]
     assert page(account=account, kind="execution")["items"][0]["actor"] == owner
+    assert "a-plus-b" not in str(page(kind="execution", titles=False))
+    assert "두 수의 합 · a-plus-b" in page(kind="execution", titles=True)["items"][0]["context"]
     assert page(kind="operation")["items"][0]["action"] == "project_created"
     assert not page(account={**account, "account_id": "f92d5369-7c4c-42f6-bf45-dc8255bce4b4"})["items"]
