@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -9,7 +10,7 @@ from pydantic import SecretStr
 from app import zoj
 from app import zoj_problems
 from app.config import get_settings
-from app.db import ImportSource, Job, SessionLocal
+from app.db import ImportSource, Job, Publication, SessionLocal
 from app.file_limits import MAX_ZOJ_ARCHIVE_BYTES
 from test_zoj import saved_package
 
@@ -113,6 +114,34 @@ def test_editor_requests_review_with_signed_verified_zip(owner, problem, monkeyp
     assert response.json() == publication
     assert owner.get(endpoint).json() == {"configured": True, "public_origin": "https://problems.zoj.kr", "requests": [publication], "targets": []}
     assert methods == ["POST", "GET", "GET"]
+
+
+def test_publication_source_uses_the_signed_account_and_verified_contest_history(owner, problem, monkeypatch):
+    job_id, _ = saved_package(problem, owner)
+    with SessionLocal() as db:
+        job = db.get(Job, job_id)
+        for i, result in enumerate([{"problem_id": "ok"}, {}]):
+            db.add(Publication(operation_id=str(i), problem_id=problem, user_id=job.user_id, job_id=job_id,
+                               contest_id=f"contest-{i}", division_id="main", problem_code="A", result=result, created_at=i))
+        db.commit()
+    monkeypatch.setattr(get_settings(), "problems_api_url", "https://problems-api.example.test/api")
+    sent = []
+
+    def capture(method, path, *args, **kwargs):
+        if method == "GET":
+            return {"requests": [], "targets": [], "author_handle": "writer"}
+        sent.append(parse_qs(urlsplit(path).query))
+        return {"status": "pending"}
+
+    monkeypatch.setattr(zoj_problems, "remote", capture)
+    endpoint = f"/api/problems/{problem}/zoj-problems-publications"
+    info = owner.get(endpoint).json()
+    assert info["author_handle"] == "writer" and info["last_contest_id"] == "contest-0"
+    for invalid in ({"author_handle": "other"}, {"contest_title": " "}, {"contest_title": "a\nb"},
+                    {"contest_title": "대회", "target_problem_id": 80, "expected_revision": 1}):
+        assert owner.post(endpoint, json={"job_id": job_id, **invalid}).status_code == 422
+    assert owner.post(endpoint, json={"job_id": job_id, "contest_title": "  한글  & C++ 대회 "}).status_code == 200
+    assert sent == [{"source_problem_id": [problem], "source_revision": ["0"], "contest_title": ["한글 & C++ 대회"]}]
 
 
 @pytest.mark.parametrize("target", [17, "17"])

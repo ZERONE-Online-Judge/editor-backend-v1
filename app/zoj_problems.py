@@ -3,11 +3,12 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Path
 from pydantic import Field, field_validator, model_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .auth import current_user
 from .config import get_settings
-from .db import ImportSource, User, session_dependency
+from .db import ImportSource, Publication, User, session_dependency
 from .domain import authorize, fail
 from .file_limits import MAX_ZOJ_ARCHIVE_BYTES
 from .schema import Strict
@@ -21,8 +22,18 @@ problem_id_pattern = r"^[a-f0-9]{32}$"
 
 class PublicationRequest(Strict):
     job_id: str = Field(pattern=problem_id_pattern)
+    contest_title: str | None = Field(default=None, max_length=200)
     target_problem_id: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     expected_revision: int | None = Field(default=None, ge=1, le=2**31 - 1, strict=True)
+
+    @field_validator("contest_title")
+    @classmethod
+    def clean_contest(cls, value):
+        if value is None:
+            return None
+        if not value.strip() or not value.isprintable():
+            raise ValueError("출처에 표시할 대회명을 입력해 주세요.")
+        return " ".join(value.split())
 
     @field_validator("target_problem_id", mode="before")
     @classmethod
@@ -37,6 +48,8 @@ class PublicationRequest(Strict):
     def paired_target(self):
         if (self.target_problem_id is None) != (self.expected_revision is None):
             raise ValueError("수정할 공개 문제와 확인한 버전을 함께 선택해 주세요.")
+        if self.target_problem_id is not None and self.contest_title is not None:
+            raise ValueError("수정 요청에서는 원래 출처가 유지됩니다.")
         return self
 
 
@@ -58,7 +71,18 @@ def publications(problem_id: str = Path(pattern=problem_id_pattern), user: User 
     updates = remote("GET", f"{update_bridge_path}?{query}", user, timeout=15, purpose=PROBLEMS_BRIDGE_PURPOSE)
     if any(not isinstance(value, list) for value in (result.get("requests"), updates.get("requests"), updates.get("targets"))):
         fail("problems_invalid_response", "ZOJ Problems 요청 목록 응답을 확인할 수 없습니다.", 503)
-    return {"configured": True, **({"base_revision": origin.revision} if pinned else {}), "public_origin": settings.problems_public_origin.rstrip("/"),
+    details = {}
+    if pinned:
+        details["base_revision"] = origin.revision
+    else:
+        if result.get("author_handle"):
+            details["author_handle"] = result["author_handle"]
+        last_contest = db.scalar(select(Publication.contest_id).where(
+            Publication.problem_id == problem_id, Publication.result["problem_id"].as_string().is_not(None),
+        ).order_by(Publication.created_at.desc(), Publication.operation_id.desc()).limit(1))
+        if last_contest:
+            details["last_contest_id"] = last_contest
+    return {"configured": True, **details, "public_origin": settings.problems_public_origin.rstrip("/"),
             "requests": [*result["requests"], *updates["requests"]], "targets": updates["targets"]}
 
 
@@ -84,4 +108,6 @@ def request_publication(values: PublicationRequest, problem_id: str = Path(patte
         target = update_bridge_path
         # Sign the server-recorded import origin, never a target supplied by the browser.
         params.update(target_problem_id=origin.reference, expected_revision=origin.revision, base_kind=origin.kind)
+    elif values.contest_title:
+        params["contest_title"] = values.contest_title
     return remote("POST", f"{target}?{urlencode(params)}", user, path, sha, purpose=PROBLEMS_BRIDGE_PURPOSE)
