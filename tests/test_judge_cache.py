@@ -18,6 +18,7 @@ JOB = "a" * 32
 
 @pytest.fixture
 def enable(monkeypatch):
+    monkeypatch.setattr(cache, "DISK_FLOOR", 0)
     settings = get_settings()
     monkeypatch.setattr(settings, "core_judge_api_url", "https://judge.test/api")
     monkeypatch.setattr(settings, "core_judge_token", SecretStr(SECRET))

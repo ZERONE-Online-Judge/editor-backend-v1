@@ -110,6 +110,7 @@ jobs:
         id: deploy_main
         env:
           EDITOR_DEPLOY_FAILURE_POLICY: preserve-fix-forward
+          EDITOR_DEPLOY_JUDGE_CACHE: ${{ vars.EDITOR_JUDGE_CACHE_ENABLED }}
           PAIRED_FRONTEND_SHA: ${{ inputs.frontend_sha }}
           EDITOR_DEPLOY_PUBLIC_ORIGIN: ${{ vars.EDITOR_DEPLOY_PUBLIC_ORIGIN }}
         run: bash deploy/deploy-main.sh backend "$GITHUB_SHA" "$PAIRED_FRONTEND_SHA"

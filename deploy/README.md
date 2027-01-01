@@ -381,7 +381,10 @@ Restic은 데이터 디렉터리와 외부 보관 볼륨을 함께 백업한다.
 보내고, 공용 표준 검사기는 코어에서 컴파일한 결과를 재사용합니다.
 도구 실행과 스트레스 테스트의 임시 ZIP은 작업 완료 또는 취소 확인 후 삭제합니다.
 
-- 기본값은 `EDITOR_JUDGE_CACHE_ENABLED=false`입니다. 코어에
+- 기본값은 `EDITOR_JUDGE_CACHE_ENABLED=false`입니다. 운영 백엔드 배포 시
+  같은 이름의 저장소 변수를 `true` 또는 `false`로 설정하면 배포 잠금 안에서
+  기존 설정을 백업하고 변경합니다. 비워 두면 기존 설정을 유지합니다.
+  활성화하려면 에디터 아카이브 볼륨과 코어 채점 설정이 필요합니다. 코어에
   `JUDGE_EDITOR_CACHE_ORIGIN`을 에디터 내부 HTTPS 주소로 지정합니다.
   주소에는 경로를 넣지 않습니다. `EDITOR_CORE_JUDGE_TOKEN`은 코어의
   `JUDGE_CLIENT_SECRETS` 중 editor 값과 일치해야 합니다.

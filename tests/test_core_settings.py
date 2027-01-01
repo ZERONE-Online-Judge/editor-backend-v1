@@ -54,3 +54,23 @@ def test_judge_stage_refuses_invalid_private_settings(tmp_path, invalid):
     assert "private values were not logged" in failed.stderr
     assert all(value not in failed.stderr for value in invalid.values())
     assert path.read_text() == LEGACY
+
+
+def test_judge_cache_requires_core_and_persists_without_duplicate_backups(tmp_path):
+    path = tmp_path / "editor.env"
+    path.write_text(LEGACY)
+    key = "EDITOR_JUDGE_CACHE_ENABLED"
+    assert run("prepare-judge-cache", path, {key: "true"}).returncode != 0
+    assert path.read_text() == LEGACY
+    assert run("stage-judge", path).returncode == 0
+    original = path.read_text()
+    assert run("prepare-judge-cache", path, {key: "invalid"}).returncode != 0
+    assert path.read_text() == original
+    for _ in range(2):
+        assert run("prepare-judge-cache", path, {key: "true"}).returncode == 0
+    backup, = tmp_path.glob("editor.env.before-judge-cache.*")
+    assert backup.read_text() == original
+    assert backup.stat().st_mode & 0o777 == 0o600
+    assert path.read_text() == original + f"{key}='true'\n"
+    assert run("prepare-legacy-judge", path).returncode == 0
+    assert path.read_text().endswith(f"{key}='false'\n")

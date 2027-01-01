@@ -209,6 +209,12 @@ if docker container inspect zoj-editor-preparation-tools-1 >/dev/null 2>&1; then
         export "$key=$value"
     done
 fi
+if [[ $component == backend && -n ${EDITOR_DEPLOY_JUDGE_CACHE:-} ]]; then
+    [[ $EDITOR_DEPLOY_JUDGE_CACHE != true || $archive == zoj-editor-archive ]] || {
+        echo 'Editor judge cache requires the archive volume.' >&2; exit 1;
+    }
+    EDITOR_JUDGE_CACHE_ENABLED="$EDITOR_DEPLOY_JUDGE_CACHE" python3 "$script_dir/core_settings.py" prepare-judge-cache "$env_file"
+fi
 "${compose[@]}" config --quiet
 "${compose[@]}" build "$api" "$front"
 if [[ $component == backend ]]; then

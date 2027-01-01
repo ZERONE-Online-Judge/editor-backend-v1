@@ -117,7 +117,7 @@ def judge_updates(lines):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("hosts", "stage", "prepare-sso", "prepare-legacy",
-                                           "check-judge", "stage-judge", "prepare-legacy-judge"))
+                                           "check-judge", "stage-judge", "prepare-legacy-judge", "prepare-judge-cache"))
     parser.add_argument("environment", type=Path)
     args = parser.parse_args()
     try:
@@ -130,6 +130,15 @@ def main():
             backup = stage(args.environment, original)
             print(f"Editor Core settings staged (legacy login active). Private backup: {backup}" if backup
                   else "Editor Core settings were already staged (legacy login active).")
+        elif args.action == "prepare-judge-cache":
+            key = "EDITOR_JUDGE_CACHE_ENABLED"
+            value = os.environ.get(key)
+            lines = original.splitlines()
+            if value not in {"true", "false"} or (value == "true" and not all(setting(lines, k) for k in JUDGE_KEYS[:2])):
+                raise ValueError("Expected a boolean and configured Core Judge when enabling the cache")
+            if setting(lines, key) != value:
+                replace_settings(args.environment, original, {key: value}, "editor.env.before-judge-cache.")
+            print("Editor judge cache setting prepared for the next backend deployment.")
         elif args.action in {"check-judge", "stage-judge", "prepare-legacy-judge"}:
             lines = original.splitlines()
             if args.action == "check-judge":
@@ -141,6 +150,8 @@ def main():
                 if not setting(lines, "EDITOR_ZOJ_API_URL") or not setting(lines, "EDITOR_ZOJ_BRIDGE_SECRET"):
                     raise ValueError("Legacy Editor Judge must be configured before preparing it")
                 updates = dict.fromkeys(JUDGE_KEYS, "")
+                if setting(lines, "EDITOR_JUDGE_CACHE_ENABLED"):
+                    updates["EDITOR_JUDGE_CACHE_ENABLED"] = "false"
             backup = replace_settings(args.environment, original, updates, "editor.env.before-judge.")
             print("Editor judging settings are prepared for the next backend deployment.")
             if backup:
