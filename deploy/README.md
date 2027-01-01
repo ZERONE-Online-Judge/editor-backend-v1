@@ -399,7 +399,7 @@ Restic은 데이터 디렉터리와 외부 보관 볼륨을 함께 백업한다.
 | 저장 위치 | 기본 한도 | 설정 |
 | --- | --- | --- |
 | `/data/judge-cache` | SSD 8 GiB | `EDITOR_JUDGE_CACHE_SSD_BYTES` |
-| `/data/archive/judge-cache` | HDD 32 GiB | `EDITOR_JUDGE_CACHE_HDD_BYTES` |
+| `/data/archive/judge-cache` | HDD 64 GiB | `EDITOR_JUDGE_CACHE_HDD_BYTES` |
 
 SSD 사용량에는 도구 실행 임시 파일도 포함됩니다. HDD는 기존 에디터 아카이브
 마운트의 식별자를 검증한 경우에만 사용합니다. HDD 한도를 0으로 설정하면

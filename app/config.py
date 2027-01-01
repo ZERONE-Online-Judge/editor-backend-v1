@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     execution_transport: Literal["local", "agent"] | None = None
     judge_cache_enabled: bool = False
     judge_cache_ssd_bytes: int = Field(default=8 * 1024**3, ge=1024)
-    judge_cache_hdd_bytes: int = Field(default=32 * 1024**3, ge=0)
+    judge_cache_hdd_bytes: int = Field(default=64 * 1024**3, ge=0)
     preparation_enabled: bool = False
     preparation_slots: int = Field(default=4, ge=1, le=MAX_PREPARATION_SLOTS)
     preparation_build_slots: int = Field(default=1, ge=1, le=8)
