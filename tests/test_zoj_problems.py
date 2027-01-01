@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from app import zoj
 from app import zoj_problems
 from app.config import get_settings
-from app.db import Job, SessionLocal
+from app.db import ImportSource, Job, SessionLocal
 from app.file_limits import MAX_ZOJ_ARCHIVE_BYTES
 from test_zoj import saved_package
 
@@ -118,6 +118,9 @@ def test_editor_requests_review_with_signed_verified_zip(owner, problem, monkeyp
 @pytest.mark.parametrize("target", [17, "17"])
 def test_editor_sends_an_explicit_versioned_update_with_the_verified_zip(owner, problem, monkeypatch, target):
     job_id, path = saved_package(problem, owner)
+    with SessionLocal() as db:
+        db.add(ImportSource(problem_id=problem, kind="published", reference="17", revision=3))
+        db.commit()
     settings = get_settings()
     secret = "problems-update-fixture-distinct-service-secret"
     monkeypatch.setattr(settings, "problems_api_url", "https://problems-api.example.test/api")
@@ -127,7 +130,7 @@ def test_editor_sends_an_explicit_versioned_update_with_the_verified_zip(owner, 
     def receive(request):
         seen.append(request)
         assert request.url.raw_path.decode() == ("/api/editor/problems/publication-updates?source_problem_id=" + problem
-            + "&source_revision=0&target_problem_id=17&expected_revision=3")
+            + "&source_revision=0&target_problem_id=17&expected_revision=3&base_kind=published")
         assert request.read() == path.read_bytes()
         assert request.extensions["timeout"]["read"] == 300 and request.extensions["timeout"]["connect"] == 5
         digest = hashlib.sha256(request.content).hexdigest()
@@ -142,6 +145,21 @@ def test_editor_sends_an_explicit_versioned_update_with_the_verified_zip(owner, 
         json={"job_id": job_id, "target_problem_id": target, "expected_revision": 3})
     assert response.status_code == 200, response.text
     assert response.json()["request_kind"] == "update" and len(seen) == 1
+
+
+@pytest.mark.parametrize("source", [None, "contest"])
+def test_editor_blocks_updates_from_unpinned_projects(owner, problem, monkeypatch, source):
+    monkeypatch.setattr(get_settings(), "problems_api_url", "https://problems-api.example.test/api")
+    job, _ = saved_package(problem, owner)
+    if source:
+        with SessionLocal() as db:
+            db.add(ImportSource(problem_id=problem, kind=source, reference="17", revision=3))
+            db.commit()
+    monkeypatch.setattr(zoj_problems, "remote", lambda *a, **kw: pytest.fail("unexpected transfer"))
+    url = f"/api/problems/{problem}/zoj-problems-publications"
+    body = {"job_id": job, "target_problem_id": 17, "expected_revision": 3}
+    assert owner.post(url, json=body).status_code == 409
+    assert owner.post(url, json={**body, "base_kind": "managed"}).status_code == 422
 
 
 @pytest.mark.parametrize("target", [

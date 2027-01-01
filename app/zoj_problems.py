@@ -69,7 +69,10 @@ def request_publication(values: PublicationRequest, problem_id: str = Path(patte
         fail("problems_not_configured", "ZOJ Problems 전송 연결이 아직 설정되지 않았습니다.", 503)
     job, path, sha = verified_package(problem_id, values.job_id, user, db)
     origin = db.get(ImportSource, problem_id)
-    if origin and origin.kind in ("published", "managed") and (
+    pinned = origin is not None and origin.kind in ("published", "managed")
+    if values.target_problem_id is not None and not pinned:
+        fail("published_source_required", "문제집에서 최신 승인본을 에디터로 열어 수정해 주세요.", 409)
+    if pinned and (
         str(values.target_problem_id) != origin.reference or values.expected_revision != origin.revision
     ):
         fail("wrong_publication_base", "가져온 문제 번호와 버전으로만 수정 요청을 보낼 수 있습니다.", 409)
@@ -77,7 +80,8 @@ def request_publication(values: PublicationRequest, problem_id: str = Path(patte
         fail("problems_package_too_large", "ZOJ Problems 공개 요청은 2GiB 이하의 검증 패키지만 지원합니다.", 413)
     params = {"source_problem_id": problem_id, "source_revision": job.revision}
     target = bridge_path
-    if values.target_problem_id is not None:
+    if pinned:
         target = update_bridge_path
-        params.update(target_problem_id=values.target_problem_id, expected_revision=values.expected_revision)
+        # Sign the server-recorded import origin, never a target supplied by the browser.
+        params.update(target_problem_id=origin.reference, expected_revision=origin.revision, base_kind=origin.kind)
     return remote("POST", f"{target}?{urlencode(params)}", user, path, sha, purpose=PROBLEMS_BRIDGE_PURPOSE)

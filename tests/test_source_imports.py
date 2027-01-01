@@ -75,7 +75,7 @@ def test_import_keeps_draft_and_pins_published_target(owner, problem, monkeypatc
     assert owner.post(endpoint, json={"job_id": job,"target_problem_id":612,"expected_revision":4}).status_code == 409
     monkeypatch.setattr(zoj_problems, "remote", lambda method, path, *a, **kw: {"path":path})
     result = owner.post(endpoint, json={"job_id":job,"target_problem_id":612,"expected_revision":3})
-    assert "target_problem_id=612&expected_revision=3" in result.json()["path"]
+    assert "target_problem_id=612&expected_revision=3&base_kind=" + source["kind"] in result.json()["path"]
     if managed:
         serve_data = {"requests": [], "targets": [{"id": "612", "revision": 3}]}
         def history(method, url, *args, **kwargs):
