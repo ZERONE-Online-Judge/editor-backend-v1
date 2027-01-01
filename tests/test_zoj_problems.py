@@ -142,6 +142,24 @@ def test_publication_source_uses_the_signed_account_and_verified_contest_history
         assert owner.post(endpoint, json={"job_id": job_id, **invalid}).status_code == 422
     assert owner.post(endpoint, json={"job_id": job_id, "contest_title": "  한글  & C++ 대회 "}).status_code == 200
     assert sent == [{"source_problem_id": [problem], "source_revision": ["0"], "contest_title": ["한글 & C++ 대회"]}]
+    contest_id = "12345678-1234-1234-1234-1234567890ab"
+    for data in ({"contest_id": contest_id, "contest_title": "wrong"},
+                 {"source_url": "javascript:void(0)", "contest_title": "cup"}, {"source_url": "https://example.org"}):
+        assert owner.post(endpoint, json={"job_id": job_id, **data}).status_code == 422
+    monkeypatch.setattr(zoj_problems, "contests", lambda user: {"contests": []})
+    assert owner.post(endpoint, json={"job_id": job_id, "contest_id": contest_id}).status_code == 403
+    monkeypatch.setattr(zoj_problems, "contests", lambda user: {"contests": [{"id": contest_id, "title": "HEPC"}]})
+    assert owner.post(endpoint, json={"job_id": job_id, "contest_id": contest_id}).status_code == 200
+    assert sent[-1]["contest_id"] == [contest_id] and sent[-1]["contest_title"] == ["HEPC"]
+    url = "https://example.org/?id=1&title=a"
+    assert owner.post(endpoint, json={"job_id": job_id, "contest_title": "Cup", "source_url": url}).status_code == 200
+    assert sent[-1]["source_url"] == [url]
+    with SessionLocal() as db:
+        db.add(ImportSource(problem_id=problem, kind="contest", reference=contest_id + "/problem", revision=0))
+        db.commit()
+    assert owner.post(endpoint, json={"job_id": job_id, "contest_title": "Other"}).status_code == 409
+    assert owner.post(endpoint, json={"job_id": job_id}).status_code == 200
+    assert sent[-1]["contest_id"] == [contest_id]
 
 
 @pytest.mark.parametrize("target", [17, "17"])
