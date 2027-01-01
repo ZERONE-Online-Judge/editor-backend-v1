@@ -18,6 +18,11 @@ from .judge_catalog import assignment_profile
 from .prepared_protocol import checker_spec,identity,MAX_CHECKER_BYTES,extract_checker
 
 
+def shared_warmup_enabled():
+    settings = get_settings()
+    return not settings.preparation_enabled and not settings.judge_cache_enabled and core_judge.enabled()
+
+
 def has_checker(doc):
     checker = doc.get("checker")
     if not checker:
@@ -36,7 +41,7 @@ def signature(doc):
 
 
 def enqueue(db,problem_id,doc):
-    if get_settings().preparation_enabled or not core_judge.enabled():
+    if not shared_warmup_enabled():
         return
     row=db.get(PreparedWarm,problem_id)
     if not has_checker(doc):
@@ -112,7 +117,7 @@ def dispatch_one():
 
 
 def run(stop,drain,idle):
-    if get_settings().preparation_enabled or not core_judge.enabled():return
+    if not shared_warmup_enabled():return
     seeded=False
     while not stop.is_set():
         try:
@@ -131,7 +136,7 @@ def run(stop,drain,idle):
 
 
 def program(pipeline,name):
-    if get_settings().preparation_enabled or not core_judge.enabled():return None
+    if not shared_warmup_enabled():return None
     if any(f.get('resource_policy')for f in pipeline.doc.get('files',{}).values()):return None
     from .judge_bridge import checker_files
     _,resources=checker_files(pipeline.doc)

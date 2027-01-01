@@ -438,6 +438,11 @@ def run(stop, drain, idle):
         idle.clear()
         try:
             from .trash_files import collect
+            from . import judge_cache
+            try:
+                judge_cache.maintain(lambda: stop.is_set() or drain.is_set())
+            except Exception:
+                LOG.exception("Editor judge cache maintenance failed")
             data = get_settings().data_dir
             try:
                 collect(data, lambda: stop.is_set() or drain.is_set())

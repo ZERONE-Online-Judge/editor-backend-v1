@@ -3,7 +3,7 @@
 import hmac
 import shutil
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -77,6 +77,13 @@ def count(db, table, *conditions):
 
 def utc_timestamp(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+
+
+@router.get("/judge-cache")
+def judge_cache_inventory(tier: Literal["all", "ready", "cold"] = "all",
+                          q: str = Query("", max_length=128), page: int = Query(1, ge=1, le=100000)):
+    from .judge_cache import inventory
+    return inventory(tier, q.strip(), page)
 
 
 @router.get("/overview")

@@ -54,11 +54,17 @@ def request(method, path, *, package=None, payload=None, timeout=120, raw=False,
 def task_submit(path, digest, operation_id, runtime, kind, *, actor_account_id=None, task_type="editor-execute-v1", command_count=None):
     if task_type not in {"editor-execute-v1", "editor-tool-batch-v1"}:
         raise ValueError("Unsupported Editor task type")
-    request("PUT", "/artifacts/" + digest, package=path, raw=True)
+    if get_settings().judge_cache_enabled:
+        from .judge_cache import publish_task
+        publish_task(path, digest)
+        prefix = "editor-task://"
+    else:
+        request("PUT", "/artifacts/" + digest, package=path, raw=True)
+        prefix = "artifact://"
     return request("POST", "/jobs", actor_account_id=actor_account_id, payload={
         "id": operation_id,
         "assignment": {**bundle_profile("editor-renderer-v2" if runtime == "renderer" else "editor-runtime-v2"), "task_type": task_type, "submission": {"submission_id": operation_id,
-                        "submission_kind": "editor_execution"}, "input_url": "artifact://" + digest,
+                        "submission_kind": "editor_execution"}, "input_url": prefix + digest,
                         "input_sha256": digest, "runtime": runtime,
                         **({"command_count": command_count} if task_type == "editor-tool-batch-v1" and command_count is not None else {})},
         "required_capabilities": sorted({"editor-execute-v1", "editor-zoj-runtime-v1", CATALOG_CAPABILITY, task_type}),

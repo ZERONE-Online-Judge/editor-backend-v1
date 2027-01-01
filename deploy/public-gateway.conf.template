@@ -11,6 +11,7 @@ server {
     real_ip_header X-Forwarded-For;
     real_ip_recursive on;
     if ($editor_ingress_allowed = 0) { return 403; }
+    location ^~ /api/internal/judge-cache/ { return 404; }
     location ^~ /assets/ {
         proxy_pass http://editor_frontend;
         proxy_intercept_errors on;

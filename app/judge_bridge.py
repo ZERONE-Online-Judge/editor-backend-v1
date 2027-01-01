@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException
-from . import core_judge
+from . import core_judge, judge_cache
 from .auth import current_user
 from .config import get_settings
 from .domain import case_order, expanded_tests
@@ -239,6 +239,18 @@ def archive(pipeline, name, set_name, tests, attempt):
             manifest["reference_output_batch"] = True
     path = pipeline.sandbox.root / (operation + ".judge.zip")
     try:
+        if get_settings().judge_cache_enabled and core_judge.enabled():
+            try:
+                manifest["editor_bundle"] = judge_cache.prepare(manifest, blobs, pipeline.doc["info"].get("name"))
+            except (OSError, ValueError) as exc:
+                raise SandboxError("에디터 채점 캐시를 준비하지 못했습니다. 저장 공간과 파일을 확인해 주세요.") from exc
+            # Only the submitted program and shared checker compiler inputs go to Core.
+            inline = {source["sha256"]}
+            compiler_files = [r for r in resources if r["role"] != "interactor"]
+            if (pipeline.doc["checker"].startswith("std::") and len(compiler_files) == 2
+                    and not manifest.get("reference_output")):
+                inline.update(r["sha256"] for r in compiler_files)
+            blobs = {sha: blobs[sha] for sha in inline}
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             entry = zipfile.ZipInfo("manifest.json", date_time=(1980, 1, 1, 0, 0, 0))
             entry.compress_type = zipfile.ZIP_DEFLATED
@@ -255,6 +267,8 @@ def archive(pipeline, name, set_name, tests, attempt):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         return path, digest
     except BaseException:
+        if "editor_bundle" in manifest:
+            judge_cache.release(operation)
         path.unlink(missing_ok=True)
         raise
 
@@ -336,6 +350,8 @@ def run_batch(pipeline, user, name, set_name, tests, attempt, cancellation):
                     stopped = True
             except Exception:
                 pass
+        if common and get_settings().judge_cache_enabled and (done or stopped):
+            judge_cache.release(path.name.split(".", 1)[0])
         if not guarded or done or stopped:
             path.unlink(missing_ok=True)
             intent.unlink(missing_ok=True)

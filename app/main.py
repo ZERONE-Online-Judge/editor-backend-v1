@@ -1,10 +1,11 @@
+import logging
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from . import shared_folders, auth, collaboration, downloads, jobs, problems, packages, folders, zoj, library, revision_updates, revision_history, blob_text_formats
 from .config import get_settings
-from . import inbox, core_admin, judge_bridge, public_judge_status
+from . import judge_cache, inbox, core_admin, judge_bridge, public_judge_status
 from .db import Base, engine
 
 
@@ -13,7 +14,12 @@ async def lifespan(app):
     app.state.public_judge_status = public_judge_status.PublicJudgeStatus()
     if get_settings().env != "production":
         Base.metadata.create_all(engine)
-    yield
+    access = logging.getLogger("uvicorn.access")
+    access.addFilter(judge_cache.omit_ticket_logs)
+    try:
+        yield
+    finally:
+        access.removeFilter(judge_cache.omit_ticket_logs)
 
 
 app = FastAPI(title="ZOJ Editor API", version="0.1.0", lifespan=lifespan,
@@ -76,6 +82,7 @@ from . import zoj_problems
 app.include_router(zoj_problems.router)
 app.include_router(library.router)
 app.include_router(judge_bridge.router)
+app.include_router(judge_cache.router)
 app.include_router(public_judge_status.router)
 from . import service_master
 app.include_router(service_master.router)

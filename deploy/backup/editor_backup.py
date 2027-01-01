@@ -314,6 +314,8 @@ class Backup:
             result = self.restic("backup", "--json", "--host", "zoj-editor", "--tag", PENDING,
                                  "--exclude", str(data / "imports"),
                                  "--exclude", str(data / ".archive-locks"),
+                                 "--exclude", str(data / "judge-cache"),
+                                 *(["--exclude", str(archive / "judge-cache")] if archive else []),
                                  "--exclude", ".restore-*", "--exclude", ".write-*",
                                  "--exclude", str(data / "work"), *map(str, paths))
             summaries = [json.loads(line) for line in result.decode().splitlines() if line.strip()]

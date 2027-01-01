@@ -147,5 +147,8 @@ class AgentTransport:
                 except Exception:
                     pass
             if done or stopped:
+                if common:
+                    from .judge_cache import release_task
+                    release_task(digest)
                 path.unlink(missing_ok=True)
                 intent.unlink(missing_ok=True)

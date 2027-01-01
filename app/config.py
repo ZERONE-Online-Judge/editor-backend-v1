@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     render_image: str = "zoj-editor-renderer:catalog-" + CATALOG_DIGEST[:24]
     taskfs_helper_image: str = "zoj-editor-taskfs:v1"
     execution_transport: Literal["local", "agent"] | None = None
+    judge_cache_enabled: bool = False
+    judge_cache_ssd_bytes: int = Field(default=8 * 1024**3, ge=1024)
+    judge_cache_hdd_bytes: int = Field(default=32 * 1024**3, ge=0)
     preparation_enabled: bool = False
     preparation_slots: int = Field(default=4, ge=1, le=MAX_PREPARATION_SLOTS)
     preparation_build_slots: int = Field(default=1, ge=1, le=8)
@@ -89,6 +92,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production(self):
+        if self.judge_cache_enabled and not self.core_judge_api_url:
+            raise ValueError("Editor cache delivery requires Core Judge")
         if self.execution_transport is None:
             self.execution_transport = "agent"
         if self.env not in {"development", "test", "production"}:
