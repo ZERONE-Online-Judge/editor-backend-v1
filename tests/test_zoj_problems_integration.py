@@ -39,6 +39,9 @@ def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_p
         raise HTTPException(401, detail="Authentication required")
 
     def author_lookup(action, values):
+        if action == "public-profiles":
+            assert values == {"account_ids": [author.account_id]}
+            return {"profiles": {author.account_id: {"handle": "current_author"}}}
         if action == "author-access":
             assert values == {"account_id": author.account_id}
             return {"account_id": author.account_id, "permissions": []}
@@ -111,6 +114,7 @@ def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_p
         public_result = problems.get(f"/api/problems/{published['problem_id']}")
         assert public_result.status_code == 200, public_result.text
         assert public_result.json()["title"] == pending["title"]
+        assert public_result.json()["contributors"] == [{"kind": "author", "handle": "current_author"}]
         assert "judge_spec" not in public_result.json()
 
         # Transfer the approved copy through the real signed API, then

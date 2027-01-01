@@ -151,6 +151,14 @@ def test_publication_source_uses_the_signed_account_and_verified_contest_history
     monkeypatch.setattr(zoj_problems, "contests", lambda user: {"contests": [{"id": contest_id, "title": "HEPC"}]})
     assert owner.post(endpoint, json={"job_id": job_id, "contest_id": contest_id}).status_code == 200
     assert sent[-1]["contest_id"] == [contest_id] and sent[-1]["contest_title"] == ["HEPC"]
+    for flag in (True, False):
+        assert owner.post(endpoint, json={"job_id": job_id, "contest_id": contest_id,
+                                          "credit_author": flag}).status_code == 200
+        assert sent[-1]["contest_id"] == [contest_id]
+        assert sent[-1]["credit_author"] == [str(flag).lower()]
+    for invalid in ({"credit_author": "true"}, {"credit_author": False},
+                    {"credit_author": True, "target_problem_id": 80, "expected_revision": 1}):
+        assert owner.post(endpoint, json={"job_id": job_id, **invalid}).status_code == 422
     url = "https://example.org/?id=1&title=a"
     assert owner.post(endpoint, json={"job_id": job_id, "contest_title": "Cup", "source_url": url}).status_code == 200
     assert sent[-1]["source_url"] == [url]

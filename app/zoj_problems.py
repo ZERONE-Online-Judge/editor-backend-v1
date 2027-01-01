@@ -26,6 +26,7 @@ class PublicationRequest(Strict):
     contest_title: str | None = Field(default=None, max_length=200)
     contest_id: UUID | None = None
     source_url: str | None = Field(default=None, max_length=1000)
+    credit_author: bool | None = Field(default=None, strict=True)
     target_problem_id: int | None = Field(default=None, ge=1, le=2**63 - 1, strict=True)
     expected_revision: int | None = Field(default=None, ge=1, le=2**31 - 1, strict=True)
 
@@ -51,8 +52,9 @@ class PublicationRequest(Strict):
     def paired_target(self):
         if (self.target_problem_id is None) != (self.expected_revision is None):
             raise ValueError("수정할 공개 문제와 확인한 버전을 함께 선택해 주세요.")
-        if self.target_problem_id is not None and (self.contest_title or self.contest_id or self.source_url is not None):
-            raise ValueError("수정 요청에서는 원래 출처가 유지됩니다.")
+        if self.target_problem_id is not None and (self.contest_title or self.contest_id
+                                                   or self.source_url is not None or self.credit_author is not None):
+            raise ValueError("수정 요청에서는 기존 출처와 기여자가 유지됩니다.")
         if self.contest_id and (self.contest_title or self.source_url is not None):
             raise ValueError("ZOJ 대회 정보는 대회에서 가져옵니다.")
         if self.source_url is not None:
@@ -132,4 +134,8 @@ def request_publication(values: PublicationRequest, problem_id: str = Path(patte
         params["contest_title"] = values.contest_title
         if values.source_url:
             params["source_url"] = values.source_url
+    if values.credit_author is not None:
+        if not values.credit_author and "contest_title" not in params:
+            fail("source_required", "직접 제작한 문제가 아니면 대회 출처를 선택해 주세요.", 422)
+        params["credit_author"] = "true" if values.credit_author else "false"
     return remote("POST", f"{target}?{urlencode(params)}", user, path, sha, purpose=PROBLEMS_BRIDGE_PURPOSE)
