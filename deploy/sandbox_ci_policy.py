@@ -13,6 +13,8 @@ WORKFLOW = ".github/workflows/ci.yml"
 # All other files, including new modules, execution tests, deps and Docker contexts,
 # require a full check. A rename must pass for both the old and the new path.
 NON_RUNTIME = {
+    # Host-only backup observer. The Restic integration suite still runs.
+    "deploy/backup/editor_backup.py", "tests/test_backup_tools.py",
     "README.md", "deploy/README.md", "deploy/sandbox_ci_policy.py",
     "tests/test_sandbox_ci_policy.py",
     "app/zoj_problems.py", "tests/test_zoj_problems.py", "tests/test_zoj_problems_integration.py",

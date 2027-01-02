@@ -99,6 +99,16 @@ class BackupSetup:
 
 
 class BackupFixture(BackupSetup, unittest.TestCase):
+    def test_progress_includes_only_counts_and_handles_partial_json(self):
+        self.tool.started = 123
+        with tempfile.TemporaryFile() as output:
+            output.write(b'{"message_type":"status","bytes_done":12,"total_bytes":30,"current_files":["hidden"]}\n{"mess')
+            output.flush()
+            self.tool.copy_progress(output)
+        record = json.loads((self.tool.state / "progress.json").read_text())
+        self.assertEqual(record, dict(stage="copying", done=12, total=30, started=123, pid=os.getpid()))
+        self.assertFalse(self.tool.status_path.exists())
+
     def test_ignore_transient_containers_using_the_api_image(self):
         with patch.object(backup, "run", return_value=b"container-id\n") as run:
             self.assertEqual(self.tool.db_container("api"), "container-id")
@@ -218,6 +228,10 @@ class RealRestic(BackupSetup, unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.tool.backup(pin=True)
         latest = backup.snapshot_latest(self.tool.snapshots())
+        report = json.loads(self.tool.status_path.read_text())["history"][0]
+        self.assertEqual(report["snapshot"], latest["short_id"])
+        self.assertEqual(report["counts"]["problems"], 1)
+        self.assertGreater(report["files"], 0)
         self.assertIn("pinned", latest["tags"])
         self.assertNotIn(backup.PENDING, latest["tags"])
         self.blob.unlink()

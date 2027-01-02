@@ -124,7 +124,7 @@ def storage_snapshot(data):
         os.close(fd)
 
 
-def validate_blobs(data, manifest, *, hashes=False, archive=None):
+def validate_blobs(data, manifest, *, hashes=False, archive=None, progress=None):
     seen = set()
     active = Path(data)
     marker = active / ".hdd-store"
@@ -133,7 +133,9 @@ def validate_blobs(data, manifest, *, hashes=False, archive=None):
                 or not (archive / "active").is_dir() or (archive / "active").is_symlink()):
             raise RuntimeError("Editor HDD identity changed")
         active = archive / "active"
-    for blob in manifest["blobs"]:
+    for index, blob in enumerate(manifest["blobs"]):
+        if progress and index % 50000 == 0:
+            progress("checking", done=index, total=len(manifest["blobs"]))
         sha, size = blob["sha256"], blob["size"]
         if not re.fullmatch(r"[a-f0-9]{64}", sha) or not isinstance(size, int) or size < 0:
             raise RuntimeError("Invalid blob reference in database manifest")
@@ -207,6 +209,17 @@ class Backup:
                     "RESTIC_CACHE_DIR": str(self.state / "cache")}
         self.status_path = self.state / "status.json"
 
+    def progress(self, stage, **values):
+        if not hasattr(self, "started"):
+            return
+        try:
+            atomic_json(self.state / "progress.json", {
+                "stage": stage, "started": self.started, "pid": os.getpid(), **values,
+            }, 0o644)
+        except OSError:
+            # A missing telemetry sample must not interrupt a backup.
+            pass
+
     def status(self, **fields):
         previous = json.loads(self.status_path.read_text()) if self.status_path.exists() else {}
         result = {**previous, **fields, "updated_at": now()}
@@ -229,7 +242,41 @@ class Backup:
             raise RuntimeError("Restic repository is not initialized")
 
     def restic(self, *args, timeout=3600):
-        return run([self.config.get("restic", "restic"), *args], env=self.env, timeout=timeout)
+        command = [self.config.get("restic", "restic"), *args]
+        if args[:2] != ("backup", "--json"):
+            return run(command, env=self.env, timeout=timeout)
+        # Never publish Restic's current_files, paths, stderr or environment.
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(command, env=self.env, stdout=output, stderr=errors) as process:
+                deadline = time.monotonic() + timeout
+                while process.poll() is None:
+                    if time.monotonic() >= deadline:
+                        process.kill()
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        self.copy_progress(output)
+                if process.returncode:
+                    errors.seek(0)
+                    sys.stderr.write(errors.read().decode(errors="replace")[-2000:] + "\n")
+                    raise RuntimeError(f"restic failed (exit {process.returncode})")
+            output.seek(0)
+            return output.read()
+
+    def copy_progress(self, stream):
+        length = os.fstat(stream.fileno()).st_size
+        lines = os.pread(stream.fileno(), 65536, max(0, length - 65536)).splitlines()
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("message_type") == "status":
+                done, total = row.get("bytes_done", 0), row.get("total_bytes", 0)
+                if type(done) == type(total) == int and 0 <= done <= total:
+                    self.progress("copying", done=done, total=total)
+                return
 
     def snapshots(self):
         return json.loads(self.restic("snapshots", "--tag", TAG, "--json"))
@@ -279,7 +326,7 @@ class Backup:
                 if set(manifest["counts"]) != set(TABLES):
                     raise RuntimeError("Database snapshot is missing required Editor tables")
                 data = workspace_data(self.root)
-                validate_blobs(data, manifest, archive=ARCHIVE_VOLUME if (data / ".archive-uuid").exists() else None)
+                validate_blobs(data, manifest, progress=self.progress, archive=ARCHIVE_VOLUME if (data / ".archive-uuid").exists() else None)
                 # Read the archive catalog before replacing the last staging dump.
                 with temporary.open("rb") as archive:
                     run(["docker", "exec", "-i", database, "pg_restore", "--list"], stdin=archive, timeout=120)
@@ -295,6 +342,16 @@ class Backup:
                 temporary.unlink(missing_ok=True)
 
     def backup(self, pin=False):
+        self.started = int(time.time())
+        self.progress("preparing")
+        try:
+            self._backup(pin)
+        except Exception:
+            self.progress("failed")
+            raise
+        self.progress("complete")
+
+    def _backup(self, pin):
         self.guard()
         usage = shutil.disk_usage(self.mount)
         if usage.free < max(2 * 1024**3, usage.total // 20):
@@ -305,6 +362,8 @@ class Backup:
             raise RuntimeError("Editor deployment lock does not exist")
         with locked(deployment_lock), storage_snapshot(workspace_data(self.root)) as archive:
             data = workspace_data(self.root)
+            self.progress("database")
+            captured = int(time.time())
             metadata = self.export_database()
             metadata.update(format="zoj-editor-backup-v1", started_at=now(), run_id=uuid.uuid4().hex,
                             storage_root=str(self.root), staging_root=str(self.stage))
@@ -319,6 +378,7 @@ class Backup:
             if any(not path.exists() for path in paths):
                 raise RuntimeError("A required backup source is missing")
             # Incomplete restic snapshots never receive the complete tag.
+            self.progress("copying")
             result = self.restic("backup", "--json", "--host", "zoj-editor", "--tag", PENDING,
                                  "--exclude", str(data / "imports"),
                                  "--exclude", str(data / ".archive-locks"),
@@ -330,13 +390,21 @@ class Backup:
             summary = next((row for row in summaries if row.get("message_type") == "summary"), None)
             if not summary or not re.fullmatch(r"[a-f0-9]{8,64}", summary.get("snapshot_id", "")):
                 raise RuntimeError("Restic did not confirm a complete snapshot")
+            self.progress("finalizing")
             tags = ["tag", "--remove", PENDING, "--add", TAG]
             if pin:
                 tags += ["--add", "pinned"]
             self.restic(*tags, summary["snapshot_id"])
             latest = snapshot_latest(self.snapshots())
         usage = shutil.disk_usage(self.mount)
+        completed = int(time.time())
+        entry = {"started": self.started, "captured": captured, "finished": completed,
+                 "snapshot": latest["short_id"], "counts": metadata["counts"],
+                 "files": summary.get("total_files_processed"), "bytes": summary.get("total_bytes_processed"),
+                 "added": summary.get("data_added_packed"), "references": metadata["referenced_files"]}
+        previous = json.loads(self.status_path.read_text()) if self.status_path.exists() else {}
         self.status(backup_error=None, last_backup_at=now(), snapshot=latest["id"], counts=metadata["counts"],
+                    history=[entry, *previous.get("history", [])[:7]],
                     referenced_files=metadata["referenced_files"], disk_used_percent=round(100 * (1 - usage.free / usage.total), 1),
                     )
         print(json.dumps({"snapshot": latest["short_id"], "counts": metadata["counts"]}))

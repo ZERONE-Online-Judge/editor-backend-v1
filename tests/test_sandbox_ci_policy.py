@@ -122,3 +122,9 @@ def test_manual_or_unavailable_history_runs_everything(tmp_path, monkeypatch, ev
         monkeypatch.setenv(key, value)
     policy.main()
     assert (tmp_path / "result").read_text().strip() == "reuse=false"
+
+
+def test_host_backup_observer_is_separate_from_execution(repo):
+    base, change = repo
+    assert policy.compatible(base, change(**{"deploy/backup/editor_backup.py": "# host counters"}))
+    assert not policy.compatible(base, change(**{"app/worker.py": "# worker"}))

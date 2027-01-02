@@ -144,3 +144,11 @@ DB와 파일 저장소를 **같은 백업 시점의 한 쌍**으로 교체합니
 참고: [PostgreSQL pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html),
 [Restic 백업](https://restic.readthedocs.io/en/stable/040_backup.html),
 [보관 정책](https://restic.readthedocs.io/en/stable/060_forget.html).
+
+## 관리자 백업 현황
+
+인프라의 백업 현황에서는 서버에 저장된 문제·작업 사본·리비전과 DB가 참조하는
+고유 파일 수를 성공한 스냅샷 기준으로 표시합니다. 최근 8건의 성공 시각과 처리량은
+운영 기록이며 복구 지점의 보존 여부와는 별개입니다. 예약 시각은 systemd에서 읽습니다.
+DB 덤프 중에는 경과 시간을, 파일 대조와 Restic 보관 중에는 측정 가능한 단계별
+진행률을 표시합니다. 작업 중인 파일명과 오류 원문은 관리 API로 보내지 않습니다.
