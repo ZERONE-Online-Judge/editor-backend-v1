@@ -15,13 +15,13 @@ def provision(tmp_path):
     config = tmp_path / "config"
     config.mkdir(mode=0o700)
     environment = config / "editor.env"
-    environment.write_text("EDITOR_AUTH_MODE=sso\nEDITOR_SSO_CLIENT_SECRET=keep-existing-secret\n# retain this comment\n")
+    environment.write_text("EDITOR_INGRESS_CIDR=192.0.2.0/24\nEDITOR_AUTH_MODE=sso\nEDITOR_SSO_CLIENT_SECRET=keep-existing-secret\n# retain this comment\n")
     environment.chmod(0o600)
     staging = tmp_path / "staging"
     staging.mkdir(mode=0o700)
     source = staging / "editor-problems.env"
     supplied = {
-        "EDITOR_PROBLEMS_API_URL": "http://10.10.10.138:8073/api",
+        "EDITOR_PROBLEMS_API_URL": "http://192.0.2.138:8073/api",
         "EDITOR_PROBLEMS_PUBLIC_ORIGIN": "https://problems.zoj.kr",
         "EDITOR_PROBLEMS_BRIDGE_SECRET": SECRET,
         "EDITOR_PROBLEMS_ALLOW_PRIVATE_HTTP": "true",
@@ -87,7 +87,7 @@ def test_validation_rejects_public_http_and_reused_keys(provision):
     original = environment.read_text()
     supplied = source.read_text()
     for invalid in (
-        supplied.replace("http://10.10.10.138:8073/api", "http://problems.zoj.kr:8073/api"),
+        supplied.replace("http://192.0.2.138:8073/api", "http://problems.zoj.kr:8073/api"),
         supplied.replace(SECRET, "keep-existing-secret"),
         supplied.replace("https://problems.zoj.kr", "https://other.zoj.kr"),
     ):
@@ -143,7 +143,7 @@ def test_duplicate_existing_credential_keys_still_fail_without_mutation(provisio
 def test_quoted_and_unquoted_existing_credentials_are_checked_for_key_reuse(provision):
     environment, source, receipt = provision
     for value in (SECRET, "'" + SECRET + "'", '"' + SECRET + '"'):
-        original = 'EDITOR_SSO_CLIENT_SECRET=' + value + '\n'
+        original = 'EDITOR_INGRESS_CIDR=192.0.2.0/24\nEDITOR_SSO_CLIENT_SECRET=' + value + '\n'
         environment.write_text(original)
         result = call(provision, "stage")
         assert result.returncode != 0

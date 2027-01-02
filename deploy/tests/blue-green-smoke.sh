@@ -18,8 +18,8 @@ export EDITOR_SMOKE_GREEN_API_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 export EDITOR_SMOKE_BLUE_FRONT_SHA=cccccccccccccccccccccccccccccccccccccccc
 export EDITOR_SMOKE_GREEN_FRONT_SHA=dddddddddddddddddddddddddddddddddddddddd
 # The real route probe must never fall back to its production origin.
-export EDITOR_DEPLOY_PUBLIC_ORIGIN=http://10.10.10.2
-export NO_PROXY="${NO_PROXY:+$NO_PROXY,}10.10.10.2,frontend,internal-gateway,127.0.0.1,localhost"
+export EDITOR_DEPLOY_PUBLIC_ORIGIN=http://192.0.2.2
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}192.0.2.2,frontend,internal-gateway,127.0.0.1,localhost"
 export no_proxy=$NO_PROXY
 export EDITOR_CONNECTION_DRAIN_TIMEOUT=40
 export EDITOR_HEALTH_ATTEMPTS=15
@@ -51,13 +51,14 @@ traffic_dir="$scratch/traffic"
 # Mount directories exactly as production does so rename replaces the inode
 # visible inside Nginx, rather than leaving a stale individual-file bind mount.
 cp "$deploy_dir/public-gateway.conf.template" "$scratch/gateway/public/default.conf.template"
-cp "$deploy_dir/internal-tls.conf" "$scratch/gateway/internal/default.conf"
+echo 'EDITOR_INGRESS_CIDR=192.0.2.0/24' > "$scratch/editor.env"
+python3 "$deploy_dir/service_settings.py" "$scratch/editor.env" > "$scratch/gateway/internal/default.conf"
 source "$deploy_dir/traffic-functions.sh"
 write_traffic blue blue
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
     -keyout "$scratch/tls/server.key" -out "$scratch/tls/server.crt" \
     -subj '/CN=internal-gateway' \
-    -addext 'subjectAltName=IP:10.10.10.118,DNS:internal-gateway' \
+    -addext 'subjectAltName=IP:192.0.2.118,DNS:internal-gateway' \
     -addext 'basicConstraints=critical,CA:TRUE' \
     -addext 'keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign' \
     -addext 'extendedKeyUsage=serverAuth' >/dev/null 2>&1
@@ -195,8 +196,8 @@ if mode == 'allowed':
     assert public['Host'] == 'editor.zoj.kr', public
     assert public['X-Editor-Request'] == 'smoke-csrf', public
     internal = json.loads(read('/api/echo', tls=True, headers=headers))['headers']
-    assert internal['X-Forwarded-For'] == '10.10.10.200', internal
-    with opener.open('https://10.10.10.118/api/health', timeout=5) as response:
+    assert internal['X-Forwarded-For'] == '192.0.2.200', internal
+    with opener.open('https://192.0.2.118/api/health', timeout=5) as response:
         assert json.load(response)['release'] in (blue_api, green_api)
     status(404, '/', tls=True)
     # Both certificate trust and server identity are verified; no insecure mode.
@@ -213,7 +214,7 @@ if mode == 'allowed':
     except ssl.SSLCertVerificationError:
         pass
 elif mode == 'denied':
-    forged = {'X-Forwarded-For': '10.10.10.200'}
+    forged = {'X-Forwarded-For': '192.0.2.200'}
     status(403, '/api/health', headers=forged)
     status(403, '/release.txt', headers=forged)
     status(403, '/api/health', tls=True, headers=forged)
@@ -288,13 +289,13 @@ services:
     image: ${EDITOR_SMOKE_NGINX_IMAGE}
     depends_on: [frontend-blue, frontend-green]
     environment:
-      EDITOR_INGRESS_CIDR: 10.10.10.0/24
+      EDITOR_INGRESS_CIDR: 192.0.2.0/24
       NGINX_ENVSUBST_FILTER: EDITOR_
     volumes:
       - ${EDITOR_SMOKE_ROOT}/gateway/public:/etc/nginx/templates:ro
       - ${EDITOR_SMOKE_ROOT}/traffic:/etc/editor-traffic:ro
     networks:
-      allowed: {ipv4_address: 10.10.10.2}
+      allowed: {ipv4_address: 192.0.2.2}
       denied: {ipv4_address: 198.18.0.2}
   internal-gateway:
     image: ${EDITOR_SMOKE_NGINX_IMAGE}
@@ -304,7 +305,7 @@ services:
       - ${EDITOR_SMOKE_ROOT}/traffic:/etc/editor-traffic:ro
       - ${EDITOR_SMOKE_ROOT}/tls:/tls:ro
     networks:
-      allowed: {ipv4_address: 10.10.10.118}
+      allowed: {ipv4_address: 192.0.2.118}
       denied: {ipv4_address: 198.18.0.118}
   allowed-client:
     image: ${EDITOR_SMOKE_PYTHON_IMAGE}
@@ -314,7 +315,7 @@ services:
       - ${EDITOR_SMOKE_ROOT}/state:/state
       - ${EDITOR_SMOKE_ROOT}/tls/server.crt:/tls/server.crt:ro
     networks:
-      allowed: {ipv4_address: 10.10.10.200}
+      allowed: {ipv4_address: 192.0.2.200}
   denied-client:
     image: ${EDITOR_SMOKE_PYTHON_IMAGE}
     command: [sleep, infinity]
@@ -327,7 +328,7 @@ services:
 networks:
   allowed:
     ipam:
-      config: [{subnet: 10.10.10.0/24, ip_range: 10.10.10.128/26}]
+      config: [{subnet: 192.0.2.0/24, ip_range: 192.0.2.128/26}]
   denied:
     ipam:
       config: [{subnet: 198.18.0.0/24, ip_range: 198.18.0.128/26}]

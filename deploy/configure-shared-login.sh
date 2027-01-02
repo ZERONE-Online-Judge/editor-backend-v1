@@ -5,6 +5,21 @@ umask 077
 [[ $(id -u) == 0 && $(hostname) == zoj-editor ]] || exit 1
 stage=${1:?Private staging directory}
 [[ -f "$stage/editor-auth.env" && -f "$stage/zoj-ca.crt" && -f "$stage/server.crt" && -f "$stage/server.key" ]] || exit 1
+python3 - "$(dirname "$0")" <<'PYCODE'
+import os, sys
+from ipaddress import IPv4Address
+from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[1])
+from service_settings import service_network
+scope = service_network(os.environ["EDITOR_INGRESS_CIDR"])
+if IPv4Address(os.environ["EDITOR_BIND_ADDRESS"]) not in scope:
+    raise SystemExit("Check the configured service address")
+for key in ("EDITOR_AUTH_API_URL", "EDITOR_ZOJ_API_URL"):
+    url = urlsplit(os.environ[key])
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.path != "/api" or url.query or url.fragment):
+        raise SystemExit("Set a valid HTTPS API origin")
+PYCODE
 install -d -m 0755 /srv/zoj-editor/certs
 install -d -m 0750 /srv/zoj-editor/tls
 install -m 0644 "$stage/zoj-ca.crt" /srv/zoj-editor/certs/zoj-ca.crt
@@ -20,9 +35,9 @@ path=pathlib.Path('/srv/zoj-editor/config/editor.env')
 assert path.is_file()
 backup=path.with_name('editor.env.before-shared-'+str(int(time.time())))
 shutil.copy2(path,backup);os.chmod(backup,0o600)
-updates={**secret,'EDITOR_AUTH_API_URL':'https://10.10.10.110:6443/api','EDITOR_AUTH_CA_FILE':'/certs/zoj-ca.crt',
- 'EDITOR_ZOJ_API_URL':'https://10.10.10.110:6443/api','EDITOR_ZOJ_CA_FILE':'/certs/zoj-ca.crt','EDITOR_ZOJ_PUBLIC_ORIGIN':'https://zoj.kr',
- 'EDITOR_BIND_ADDRESS':'10.10.10.118','EDITOR_HTTP_PORT':'8090','EDITOR_INGRESS_CIDR':'10.10.10.0/24'}
+updates={**secret,'EDITOR_AUTH_API_URL':os.environ['EDITOR_AUTH_API_URL'],'EDITOR_AUTH_CA_FILE':'/certs/zoj-ca.crt',
+ 'EDITOR_ZOJ_API_URL':os.environ['EDITOR_ZOJ_API_URL'],'EDITOR_ZOJ_CA_FILE':'/certs/zoj-ca.crt','EDITOR_ZOJ_PUBLIC_ORIGIN':'https://zoj.kr',
+ 'EDITOR_BIND_ADDRESS':os.environ['EDITOR_BIND_ADDRESS'],'EDITOR_HTTP_PORT':'8090','EDITOR_INGRESS_CIDR':os.environ['EDITOR_INGRESS_CIDR']}
 lines=[]
 for line in path.read_text().splitlines():
  key=line.split('=',1)[0] if '=' in line and not line.startswith('#') else ''
@@ -35,4 +50,4 @@ owner=pwd.getpwnam('editor-runner');os.chown(temporary,owner.pw_uid,owner.pw_gid
 print('Shared authentication configured; private values were not logged.')
 PY
 rm -f "$stage/editor-auth.env" "$stage/server.key"
-echo 'Ready: HTTP 10.10.10.118:8090 / private API TLS 10.10.10.118:9443'
+echo 'Ready'

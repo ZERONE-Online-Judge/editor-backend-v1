@@ -29,7 +29,7 @@ wait_gateway_connections() {
 stage_gateway_configs() {
     mkdir -p "$root/config/gateway/public" "$root/config/gateway/internal"
     cp "$script_dir/public-gateway.conf.template" "$root/config/gateway/public/default.conf.pending"
-    cp "$script_dir/internal-tls.conf" "$root/config/gateway/internal/default.conf.pending"
+    python3 "$script_dir/service_settings.py" "$env_file" > "$root/config/gateway/internal/default.conf.pending" || return 1
     chmod 644 "$root/config/gateway/"{public,internal}/default.conf.pending
     mv "$root/config/gateway/public/default.conf.pending" "$root/config/gateway/public/default.conf.template"
     mv "$root/config/gateway/internal/default.conf.pending" "$root/config/gateway/internal/default.conf"

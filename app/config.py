@@ -2,7 +2,7 @@ from .file_limits import MAX_FILE_BYTES
 from .judge_catalog import CATALOG_DIGEST
 from pathlib import Path
 from functools import lru_cache
-from ipaddress import ip_address, ip_network
+from .service_network import allowed_http_target
 from pydantic import Field, SecretStr, field_validator, model_validator
 from urllib.parse import urlsplit
 from typing import Literal
@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     problems_bridge_secret: SecretStr | None = None
     problems_ca_file: Path | None = None
     problems_allow_private_http: bool = False
+    problems_http_cidr: str = ""
     mail_relay_url: str = ""
     mail_relay_secret: SecretStr | None = None
     mail_relay_ca_file: Path | None = None
@@ -156,7 +157,7 @@ class Settings(BaseSettings):
             if target.scheme not in {"http", "https"} or not target.hostname or target.username or target.password or target.query or target.fragment or target.path.rstrip("/") != "/api":
                 raise ValueError("EDITOR_PROBLEMS_API_URL must be a fixed HTTP(S) URL ending in /api")
             if self.env == "production" and target.scheme != "https" and not (
-                self.problems_allow_private_http and _problems_lan_target(target)
+                self.problems_allow_private_http and allowed_http_target(target, self.problems_http_cidr)
             ):
                 raise ValueError("Production Problems transport requires HTTPS")
             if (not self.problems_bridge_secret or len(self.problems_bridge_secret.get_secret_value()) < 32
@@ -189,14 +190,6 @@ class Settings(BaseSettings):
 def _http_endpoint(url):
     return (url.scheme in {"http", "https"} and bool(url.hostname)
             and url.username is None and url.password is None and not url.query and not url.fragment)
-
-
-def _problems_lan_target(url):
-    """An explicit opt-in is limited to the fixed service VM LAN, never DNS names."""
-    try:
-        return url.scheme == "http" and ip_address(url.hostname) in ip_network("10.10.10.0/24")
-    except ValueError:
-        return False
 
 
 @lru_cache

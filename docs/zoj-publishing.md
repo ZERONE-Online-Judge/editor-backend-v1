@@ -167,11 +167,8 @@ ZOJ는 그 이메일의 현재 운영자 계정을 직접 조회합니다. 대�
 
 ### 서버 연결
 
-운영에서 Problems VM의 사설망 API를 직접 사용하면
-`EDITOR_PROBLEMS_API_URL=http://10.10.10.138:8073/api`와
-`EDITOR_PROBLEMS_ALLOW_PRIVATE_HTTP=true`를 함께 설정합니다. 이 예외는
-리터럴 IP가 `10.10.10.0/24`에 속하는 HTTP 주소에만 적용합니다.
-기본값은 HTTPS이며 DNS 이름·공인 주소·다른 사설망의 HTTP는 허용하지 않습니다.
+운영 환경에서는 HTTPS를 기본으로 사용합니다. 예외가 필요하면 배포 환경에서
+`EDITOR_PROBLEMS_ALLOW_PRIVATE_HTTP`와 허용 범위를 명시적으로 설정합니다.
 
 별도 Problems 서버에서 `EDITOR_PROBLEMS_API_URL`에 Problems의 `/api` 주소를 지정하고 `EDITOR_PROBLEMS_BRIDGE_SECRET`을 수신 측 `PROBLEMS_EDITOR_SECRET`과 맞춥니다. 승인된 문제 보기의 공개 오리진은 `EDITOR_PROBLEMS_PUBLIC_ORIGIN`으로 설정합니다.
 

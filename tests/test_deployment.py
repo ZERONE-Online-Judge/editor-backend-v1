@@ -111,7 +111,7 @@ def deployment(tmp_path):
     root = tmp_path / "server"
     source = tmp_path / "sources"
     (root / "config/traffic").mkdir(parents=True)
-    (root / "config/editor.env").write_text('EDITOR_DB_PASSWORD=private-test-value\n')
+    (root / "config/editor.env").write_text('EDITOR_INGRESS_CIDR=\"192.0.2.0/24\"\nEDITOR_DB_PASSWORD=private-test-value\n')
     (root / "state.json").write_text(json.dumps({"worker-blue": {"running": True, "drained": False}}))
     release = "\n".join([
         f"EDITOR_API_IMAGE=zoj-editor-api:{OLD}", f"EDITOR_FRONTEND_IMAGE=zoj-editor-frontend:{FRONT}",
@@ -125,6 +125,8 @@ def deployment(tmp_path):
     traffic = "upstream editor_frontend { server frontend-blue:80; }\nupstream editor_api { server api-blue:8000; }\n"
     (root / "config/traffic/active.conf").write_text(traffic)
     shutil.copytree(ROOT / "deploy", source / "editor_backend_v1/deploy")
+    (source / "editor_backend_v1/app").mkdir()
+    shutil.copy(ROOT / "app/service_network.py", source / "editor_backend_v1/app")
     (source / "editor_frontend_v1").mkdir()
     binary = tmp_path / "bin"
     binary.mkdir()

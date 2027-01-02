@@ -119,11 +119,12 @@ SHA를 유지합니다. 최신 `main`보다 오래된 이벤트는 건너뜁니�
 
 - `db`와 `/srv/zoj-editor/data`는 두 슬롯이 공유합니다.
 - `api-blue/green`, `frontend-blue/green`은 호스트 포트를 열지 않습니다.
-- 안정적인 `frontend` 게이트웨이가 기존 8090 바인딩·신뢰 프록시 ACL을
-  유지하고, `internal-gateway`가 기존 9443 TLS·내부망 ACL을 유지합니다.
+- 게이트웨이 설정은 배포 환경에서 읽습니다. 공유 로그인 구성 시
+  `EDITOR_AUTH_API_URL`, `EDITOR_ZOJ_API_URL`, `EDITOR_BIND_ADDRESS`,
+  `EDITOR_INGRESS_CIDR`를 지정합니다.
 - API/화면 후보의 DB·인증·실행 노드·정확한 릴리스 SHA를 확인한 뒤
   `traffic/active.conf`를 원자적으로 교체하고 두 Nginx를 reload합니다.
-  공개 HTTPS와 내부 게이트웨이가 모두 후보 SHA를 반환해야 성공합니다.
+  두 경로에서 모두 후보 SHA를 반환해야 성공합니다.
 - 공개 사이트가 점검 화면을 제공하는 동안에는 양쪽 저장소의 GitHub
   `production` 환경에 `EDITOR_DEPLOY_PUBLIC_ORIGIN`을 지정해
   러너에서 접근 가능한 실제 Editor 게이트웨이의 응답을 검증합니다.

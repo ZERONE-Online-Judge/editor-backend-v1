@@ -93,10 +93,8 @@ TLE를 받으면 전체 기본 범위는 일치입니다. 세트별로 TLE를 �
 
 새 온라인 풀이 채점은 `EDITOR_JUDGE_BACKEND`의 예전 값과 무관하게 ZOJ를
 사용합니다. `EDITOR_JUDGE_CONCURRENCY=3`이 Compose 기본값입니다.
-워커 2개를 포함해 최대 6개 풀이 요청을 동시에 처리합니다. 내부 주소는
-`EDITOR_ZOJ_API_URL=https://10.10.10.110:6443/api`, 공개 CA 경로는
-`EDITOR_ZOJ_CA_FILE=/certs/zoj-ca.crt`입니다. 기존 공유 연결의 비공개 서명
-키를 사용하며 브라우저에 전달하지 않습니다.
+워커 2개를 포함해 최대 6개 풀이 요청을 동시에 처리합니다. API 주소와 인증서는
+배포 환경에서 관리하며 서명 키를 브라우저에 전달하지 않습니다.
 
 배포 후 `Physical Judge Integration Check` 워크플로를 수동 실행하면
 기존 공통 계정을 대상으로 임시 문제 하나를 만들어 실제 워커와 채점 VM에서

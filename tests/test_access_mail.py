@@ -233,11 +233,11 @@ def test_expired_invitation_is_cancelled_and_a_new_invite_notifies_again(owner, 
 def test_notification_uses_private_auth_transport_without_browser_credentials(monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, 'auth_mode', 'zoj')
-    monkeypatch.setattr(s, 'auth_api_url', 'https://10.10.10.110:6443/api')
+    monkeypatch.setattr(s, 'auth_api_url', 'https://192.0.2.110:6443/api')
     monkeypatch.setattr(s, 'auth_bridge_secret', SecretStr('auth-bridge-test-key-at-least-32-characters'))
     real_client = httpx.Client
     def receive(request):
-        assert str(request.url) == 'https://10.10.10.110:6443/api/editor/mail/access'
+        assert str(request.url) == 'https://192.0.2.110:6443/api/editor/mail/access'
         assert 'authorization' not in request.headers and 'cookie' not in request.headers
         assert request.headers['X-Editor-Identity'] == 'bWVtYmVyQGV4YW1wbGUuY29t'
         sha = hashlib.sha256(request.content).hexdigest()

@@ -23,15 +23,18 @@ def production_bridge(**changes):
         zoj_bridge_secret="contest-bridge-fixture-secret-long-enough", public_origin="https://editor.zoj.kr",
         database_url="postgresql+psycopg://unused", session_secret="s" * 32,
         auth_mode="zoj", auth_api_url="https://contest.zoj.kr/api", auth_bridge_secret="auth-fixture-secret-long-enough-32",
-        problems_api_url="http://10.10.10.138:8073/api", problems_bridge_secret="problems-bridge-fixture-distinct-secret",
-        problems_allow_private_http=True,
+        problems_api_url="http://192.0.2.138:8073/api", problems_bridge_secret="problems-bridge-fixture-distinct-secret",
+        problems_allow_private_http=True, problems_http_cidr="192.0.2.0/24",
     )
     return Settings(**(values | changes))
 
 
-def test_problems_private_http_requires_explicit_fixed_vm_lan_opt_in():
-    assert production_bridge().problems_api_url == "http://10.10.10.138:8073/api"
-    for url in ("http://problems.zoj.kr/api", "http://10.10.11.138:8073/api", "http://127.0.0.1:8073/api", "http://169.254.169.254/api"):
+def test_problems_private_http_requires_explicit_scope_and_opt_in():
+    for cidr in ("", "0.0.0.0/0", "192.0.2.0/23", "192.0.2.7/32", "8.8.8.0/24", "127.0.0.0/24"):
+        with pytest.raises(ValueError):
+            production_bridge(problems_http_cidr=cidr)
+    assert production_bridge().problems_api_url == "http://192.0.2.138:8073/api"
+    for url in ("http://problems.zoj.kr/api", "http://198.51.100.138:8073/api", "http://127.0.0.1:8073/api", "http://169.254.169.254/api"):
         with pytest.raises(ValueError):
             production_bridge(problems_api_url=url)
     with pytest.raises(ValueError):

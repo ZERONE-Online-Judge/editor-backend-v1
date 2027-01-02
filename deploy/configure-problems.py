@@ -4,7 +4,8 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import hashlib
-from ipaddress import ip_address, ip_network
+from service_settings import scopes
+from app.service_network import allowed_http_target
 import json
 import os
 import pwd
@@ -73,14 +74,15 @@ def validate(updates, original):
     updates = {**updates, PREFIX + "CA_FILE": updates.get(PREFIX + "CA_FILE", "")}
     target = urlsplit(updates[PREFIX + "API_URL"])
     try:
-        private = ip_address(target.hostname) in ip_network("10.10.10.0/24")
+        _, cidr = scopes(original)
+        private = allowed_http_target(target, cidr)
         port = target.port
     except ValueError:
         private, port = False, None
     if (target.scheme != "http" or not private or port != 8073 or target.path != "/api"
             or target.username is not None or target.password is not None or target.query or target.fragment
             or updates[PREFIX + "ALLOW_PRIVATE_HTTP"] != "true" or updates[PREFIX + "CA_FILE"]):
-        raise ValueError("The staged bridge must use the explicitly enabled Problems VM LAN API")
+        raise ValueError("The staged bridge must use the explicitly enabled Problems API")
     if updates[PREFIX + "PUBLIC_ORIGIN"] != "https://problems.zoj.kr":
         raise ValueError("The Problems public origin must be https://problems.zoj.kr")
     secret = updates[PREFIX + "BRIDGE_SECRET"]
