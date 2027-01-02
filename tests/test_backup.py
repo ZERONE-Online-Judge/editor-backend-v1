@@ -34,8 +34,9 @@ def inventory(monkeypatch):
                     and all(row.get(key) == value for key, value in labels)]
         return ("\n".join(selected) + "\n").encode()
     monkeypatch.setattr(backup, "run", docker)
-    def add(ident, service, project="zoj-editor", running=True):
+    def add(ident, service, project="zoj-editor", running=True, oneoff="False"):
         rows.append({"id": ident, "com.docker.compose.project": project,
+                     "com.docker.compose.oneoff": oneoff,
                      "com.docker.compose.service": service, "running": running})
     return add, commands
 
@@ -48,6 +49,8 @@ def test_backup_selects_active_slot_with_both_releases_running(tool, inventory, 
     for service in ("api", "api-blue", "api-green"):
         add("editor-" + service, service)
         add("foreign-" + service, service, project="another-editor")
+    add("temporary-from-api-image", "api-" + slot, oneoff=None)
+    add("compose-run", "api-" + slot, oneoff="True")
     add("stopped-active-api", "api-" + slot, running=False)
     assert tool.db_container("api") == "editor-api-" + slot
     assert f"label=com.docker.compose.service=api-{slot}" in commands[0]
