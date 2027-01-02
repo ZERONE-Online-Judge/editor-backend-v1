@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -173,6 +174,39 @@ def test_publication_source_uses_the_signed_account_and_verified_contest_history
     assert owner.post(endpoint, json={"job_id": job_id, "contest_title": "Other"}).status_code == 409
     assert owner.post(endpoint, json={"job_id": job_id}).status_code == 200
     assert sent[-1]["contest_id"] == [contest_id]
+
+
+def test_signed_source_reuse_and_hosted_division_validation(owner, problem, monkeypatch):
+    job_id, _ = saved_package(problem, owner)
+    monkeypatch.setattr(get_settings(), "problems_api_url", "https://problems-api.example.test/api")
+    contest = "12345678-1234-1234-1234-1234567890ab"
+    division = "12345678-1234-1234-1234-1234567890cd"
+    monkeypatch.setattr(zoj_problems, "contests", lambda _: {"contests": [
+        {"id": contest, "title": "2027 HEPC", "divisions": [{"id": division, "name": "COSS"}]}
+    ]})
+    sent = []
+
+    def capture(method, path, *args, **kwargs):
+        assert kwargs["purpose"] == zoj_problems.PROBLEMS_BRIDGE_PURPOSE
+        sent.append(parse_qs(urlsplit(path).query))
+        return {"sources": [{"id": 7}], "private": "omit"} if method == "GET" else {"status": "pending"}
+
+    monkeypatch.setattr(zoj_problems, "remote", capture)
+    root = f"/api/problems/{problem}/zoj-problems-"
+    assert owner.get(root + "sources?q=Cup").json() == {"sources": [{"id": 7}]}
+    assert sent[-1]["source_query"] == ["Cup"]
+    endpoint = root + "publications"
+    hosted = {"job_id": job_id, "contest_id": contest}
+    entry = {"division_id": division, "division": "wrong", "stage": "본선", "code": "A"}
+    assert owner.post(endpoint, json={**hosted, "source_path": {"entries": [entry]}}).status_code == 200
+    assert json.loads(sent[-1]["source_path"][0])["entries"] == [{**entry, "division": "COSS"}]
+    for invalid in ({"entries": [{"division_id": contest}]}, {"source_id": 7}, {"year": 2100},
+                    {"entries": [entry, entry]}, {"entries": [{"division": "unverified"}]}):
+        assert owner.post(endpoint, json={**hosted, "source_path": invalid}).status_code == 422
+    assert len(sent) == 2
+    external = {"job_id": job_id, "credit_author": False, "source_path": {"source_id": 7}}
+    assert owner.post(endpoint, json=external).status_code == 200
+    assert json.loads(sent[-1]["source_path"][0]) == {"source_id": 7}
 
 
 def test_contributor_lookup_only_returns_handles(owner, problem, monkeypatch):

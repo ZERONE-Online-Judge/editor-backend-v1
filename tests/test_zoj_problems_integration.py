@@ -12,7 +12,8 @@ from app.config import get_settings
 from test_zoj import saved_package
 
 
-def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_source", [False, True])
+def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_path, monkeypatch, with_source):
     receiver = pytest.importorskip("problems_service.main")
     from problems_service import publications
     from problems_service.auth import Credential, ProblemsUser, fetch_identity
@@ -91,11 +92,19 @@ def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_p
         assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "problems_handle_required"
 
         registered = True
-        request = owner.post(editor_route, json={"job_id": job_id})
+        body = {"job_id": job_id}
+        if with_source:
+            body.update(contest_title="Example Cup", credit_author=True, source_path={
+                "year": 2027, "entries": [{"stage": "본선", "division": "Open", "code": "B"}],
+            })
+        search = editor_route.replace("publications", "sources") + "?q=Example"
+        request = owner.post(editor_route, json=body)
         assert request.status_code == 200, request.text
         pending = request.json()
         assert pending["status"] == "pending" and pending["source_revision"] == 0
-        assert owner.post(editor_route, json={"job_id": job_id}).json()["id"] == pending["id"]
+        if with_source:
+            assert owner.get(search).json() == {"sources": []}
+        assert owner.post(editor_route, json=body).json()["id"] == pending["id"]
         assert validations == [pending["title"]]
         assert problems.get("/api/me/publications").status_code == 401
         [author_request] = problems.get("/api/me/publications", headers=author_header).json()["items"]
@@ -115,6 +124,12 @@ def test_signed_editor_package_becomes_public_after_review(owner, problem, tmp_p
         assert public_result.status_code == 200, public_result.text
         assert public_result.json()["title"] == pending["title"]
         assert public_result.json()["contributors"] == [{"kind": "author", "handle": "current_author"}]
+        if with_source:
+            [match] = owner.get(search).json()["sources"]
+            assert match["series"] == "Example Cup" and match["year"] == 2027
+            path = public_result.json()["source_path"]
+            assert path["name"] == "Example Cup" and path["year"] == 2027
+            assert path["sections"] == body["source_path"]["entries"]
         assert "judge_spec" not in public_result.json()
 
         # Transfer the approved copy through the real signed API, then
