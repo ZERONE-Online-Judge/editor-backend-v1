@@ -20,6 +20,7 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 
+from . import hdd_store
 from .admission import DISK_FLOOR, GIB
 from .config import get_settings
 from .db import Blob, Job, Problem, SessionLocal, WorkingCopy
@@ -156,14 +157,48 @@ def read_archived_prefix(path, size):
 
 
 def materialize(path):
+    """Never hold an artifact or writer lock while reclaiming another file."""
+    try:
+        return _materialize(path)
+    except hdd_store.CapacityError as error:
+        data = get_settings().data_dir
+        make_room(data, error.required, path.relative_to(data))
+    # A concurrent opener may already have restored it. Otherwise recheck
+    # capacity under the cross-process lock before writing a single byte.
+    return _materialize(path)
+
+
+def make_room(data, required, exclude):
+    root = hdd_store.active(data).parent
+
+    def enough():
+        return hdd_store.remaining(shutil.disk_usage(root)) >= required
+
+    if enough():
+        return
+    # One pressure sweep at a time, distinct from all striped artifact locks.
+    with (data / ".space-reclaim").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if enough() or (root / "active" / exclude).is_file():
+            return
+        with _snapshot_guard(data) as allowed:
+            if not allowed:
+                return
+            sweep(enough, idle=False, pressure_bytes=required, exclude=exclude)
+
+
+def _materialize(path):
     """Restore on first use. A recent access protects the returned path."""
     settings = get_settings()
     data = settings.data_dir
+    active = hdd_store.active(data)
     if not (data / ".archive-uuid").exists():
         return path
     relative = path.relative_to(data)
     if ".." in relative.parts or relative.parts[0] not in {"blobs", "packages", "rendered"}:
         raise ArchiveError("Invalid archive path")
+    hdd_store.pin(data, relative)
+    path = active / relative
     # A cache hit must remain protected during a capacity sweep too.
     try:
         if path.stat().st_mtime > time.time() - ACCESS_REFRESH:
@@ -181,30 +216,89 @@ def materialize(path):
         if source is None or not source.exists():
             return path
         limit = settings.max_upload_bytes if relative.parts[0] == "blobs" else settings.max_archive_bytes
-        if shutil.disk_usage(data).free < DISK_FLOOR + limit:
+        if active == data and shutil.disk_usage(data).free < DISK_FLOOR + limit:
             raise ArchiveError("Not enough free space to restore Editor artifact")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".restore-", delete=False) as handle:
-            tmp = Path(handle.name)
-            try:
-                _copy_checked(source, digest, limit, handle)
-                handle.flush()
-                os.fsync(handle.fileno())
-                _install(tmp, path)
-            finally:
-                tmp.unlink(missing_ok=True)
-        return path
+        with _snapshot_guard(data) as safe, hdd_store.writer(data) as disk:
+            return _restore(data, disk, safe, path, source, digest, limit, relative)
+
+
+def _restore(data, disk, safe, path, source, digest, limit, relative):
+    # During a backup retain the source until the snapshot has completed.
+    if disk:
+        if source.suffix == ".gz":
+            with source.open("rb") as stream:
+                stream.seek(-4, os.SEEK_END)
+                size = int.from_bytes(stream.read(4), "little")
+            if size > limit:
+                raise ArchiveError("Archive file exceeds size limit")
+            limit = size  # A corrupt ISIZE cannot expand beyond this reservation.
+        else:
+            size = _copy_checked(source, digest, limit)
+        hdd_store.check(disk, size, replacing=source.stat().st_blocks * 512 if safe else 0)
+        if source.suffix == ".zip" and safe:
+            _install(source, path)
+            _sync(source.parent)
+            return path
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".restore-", delete=False) as handle:
+        tmp = Path(handle.name)
+        try:
+            written = _copy_checked(source, digest, limit, handle)
+            if disk and written != size:
+                raise ArchiveError("Invalid archive size")
+            handle.flush()
+            os.fsync(handle.fileno())
+            if disk and not safe:
+                pending = data / ".archive-locks" / "restored" / relative
+                pending.parent.mkdir(parents=True, exist_ok=True)
+                pending.touch()
+            _install(tmp, path)
+            if disk and safe:
+                source.unlink()
+                _sync(source.parent)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return path
+
+
+def finish_restores(data, stopped):
+    """A backup needs at least one representation throughout its whole scan."""
+    pending = data / ".archive-locks" / "restored"
+    if not pending.is_dir() or not hdd_store.enabled(data):
+        return
+    active = hdd_store.active(data)
+    for marker in pending.rglob("*"):
+        if stopped():
+            break
+        if not marker.is_file() or marker.is_symlink():
+            continue
+        relative = marker.relative_to(pending)
+        with _snapshot_guard(data) as allowed:
+            if not allowed:
+                return
+            with _lock(data, relative):
+                target = active / relative
+                source, digest = _cold_file(active.parent, relative)
+                if source and source.is_file() and target.is_file():
+                    with target.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                            raise ArchiveError("Restored file no longer matches archive")
+                    source.unlink()
+                    _sync(source.parent)
+                marker.unlink(missing_ok=True)
 
 
 def evict(data, relative, cutoff, digest, size):
     """Return bytes evicted. Failed copies always leave the hot file usable."""
-    hot = data / relative
+    hot = hdd_store.active(data) / relative
+    if hdd_store.enabled(data) and relative.parts[0] == "packages":
+        return 0  # ZIPs are already compressed on the same disk.
     if not DIGEST.fullmatch(digest) or ".." in relative.parts or relative.is_absolute():
         raise ArchiveError("Invalid archive candidate")
-    with _snapshot_guard(data) as allowed:
-        if not allowed:
+    with _snapshot_guard(data) as allowed, hdd_store.unused(data, relative) as free:
+        if not allowed or not free:
             return 0
-        with _lock(data, relative):
+        with _lock(data, relative), hdd_store.writer(data) as disk:
             if hot.is_symlink() or not hot.is_file():
                 return 0
             stat = hot.stat()
@@ -217,7 +311,8 @@ def evict(data, relative, cutoff, digest, size):
             if expected != digest:
                 raise ArchiveError("Inconsistent artifact digest")
             if not cold.exists():
-                if shutil.disk_usage(root).free < 2 * GIB + size:
+                hdd_store.check(disk, size + size // 1000 + 4096, temporary=True)
+                if disk is None and shutil.disk_usage(root).free < 2 * GIB + size:
                     raise ArchiveError("Archive disk is full")
                 # Persist newly created ancestors before removing any hot copy.
                 parent = root
@@ -241,6 +336,8 @@ def evict(data, relative, cutoff, digest, size):
                         handle.flush()
                         os.fsync(handle.fileno())
                         _copy_checked(tmp, digest, size)
+                        if disk and tmp.stat().st_blocks >= stat.st_blocks:
+                            return 0  # Keep the smaller representation.
                         _install(tmp, cold)
                     finally:
                         tmp.unlink(missing_ok=True)
@@ -259,6 +356,7 @@ def record_access(project):
     data = get_settings().data_dir
     if not (data / ".archive-uuid").is_file() or not re.fullmatch("[a-f0-9]{32}", project):
         return
+    hdd_store.pin(data, project)
     marker = data / ".project-use" / project
     try:
         try:
@@ -348,9 +446,9 @@ def candidates(data, cutoff, stopped, project_id=None):
             if kind == "package":
                 assets[project].append((Path("packages", ident + ".zip"), None, None))
             elif kind == "render":
-                for path in (data / "rendered" / ident).glob("*"):
+                for path in (hdd_store.active(data) / "rendered" / ident).glob("*"):
                     if not path.is_symlink() and path.suffix in {".pdf", ".html"}:
-                        assets[project].append((path.relative_to(data), None, None))
+                        assets[project].append((Path("rendered", ident, path.name), None, None))
         for used, project in batch:
             if project in pending:
                 continue
@@ -367,7 +465,7 @@ def candidates(data, cutoff, stopped, project_id=None):
                 yield used, project, relative, digest, size
 
 
-def sweep(stopped, *, dry_run=False, idle=True, project_id=None):
+def sweep(stopped, *, dry_run=False, idle=True, project_id=None, pressure_bytes=None, exclude=None):
     """Optionally archive one project, retaining all other projects' files."""
     if project_id is not None and not re.fullmatch("[a-f0-9]{32}", project_id):
         raise ValueError("Invalid archive project")
@@ -378,11 +476,14 @@ def sweep(stopped, *, dry_run=False, idle=True, project_id=None):
     now = time.time()
     idle_cutoff = now - settings.archive_idle_days * DAY
     limit = settings.active_file_limit_bytes
+    active = hdd_store.active(data)
     # A cheap upper bound usually rules out a full walk of the blob tree.
     used = 0
-    if project_id is None and getattr(shutil.disk_usage(data), "used", limit) >= limit:
+    if active == data and project_id is None and getattr(shutil.disk_usage(data), "used", limit) >= limit:
         used = active_bytes(data, stopped)
     excess = max(0, used - limit)
+    if pressure_bytes is not None:
+        excess = max(0, pressure_bytes - hdd_store.remaining(shutil.disk_usage(active)))
     reclaimed = total = count = 0
     current = None
     cutoff = now - READ_GRACE if excess or project_id else idle_cutoff
@@ -390,19 +491,25 @@ def sweep(stopped, *, dry_run=False, idle=True, project_id=None):
         for last_use, project, relative, digest, size in candidates(data, cutoff, stopped, project_id):
             if stopped():
                 break
+            if relative == exclude:
+                continue
             if project != current:
                 current = project
-                pressure = project_id is not None or reclaimed < excess
+                pressure = pressure_bytes is not None or project_id is not None or reclaimed < excess
                 if not pressure and (not idle or last_use >= idle_cutoff):
                     break
             eligible_before = cutoff if pressure else idle_cutoff
-            hot = data / relative
+            if active != data and relative.parts[0] == "packages":
+                continue
+            hot = active / relative
             try:
                 info = hot.lstat()
             except FileNotFoundError:
                 continue
             if not stat.S_ISREG(info.st_mode) or info.st_mtime >= eligible_before:
                 continue
+            if active != data and info.st_blocks <= 8:
+                continue  # A gzip file still requires at least one 4 KiB block.
             maximum = settings.max_upload_bytes if relative.parts[0] == "blobs" else settings.max_archive_bytes
             if info.st_size > maximum:
                 continue
@@ -421,10 +528,17 @@ def sweep(stopped, *, dry_run=False, idle=True, project_id=None):
                 size = info.st_size
             if size != info.st_size or not isinstance(digest, str) or not DIGEST.fullmatch(digest):
                 continue
-            if dry_run or evict(data, relative, eligible_before, digest, size):
+            with hdd_store.unused(data, project) as unused:
+                if not unused or not (dry_run or evict(data, relative, eligible_before, digest, size)):
+                    continue
+            if pressure_bytes is not None:
+                # Account for the compressed copy and any delayed frees.
+                left = pressure_bytes - hdd_store.remaining(shutil.disk_usage(active))
+                reclaimed = max(0, excess - left)
+            else:
                 reclaimed += info.st_blocks * 512
-                total += size
-                count += 1
+            total += size
+            count += 1
     return {"files": count, "bytes": total, "dry_run": dry_run,
             "excess_bytes": excess, "reclaimed_bytes": reclaimed,
             "remaining_excess_bytes": max(0, excess - reclaimed)}
@@ -448,6 +562,7 @@ def run(stop, drain, idle):
                 collect(data, lambda: stop.is_set() or drain.is_set())
             except Exception:
                 LOG.exception("Editor trash maintenance failed")
+            finish_restores(data, lambda: stop.is_set() or drain.is_set())
             if not drain.is_set() and (data / ".archive-uuid").exists():
                 daily = time.monotonic() >= idle_at
                 result = sweep(lambda: stop.is_set() or drain.is_set(), idle=daily)

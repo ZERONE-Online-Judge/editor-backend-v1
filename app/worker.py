@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from sqlalchemy import delete, func, select, text, update
-from . import inbox
+from . import inbox, hdd_store
 from .admission import can_start
 from .config import get_settings
 from .db import Access, Base, Job, LoginCode, LoginSession, RateLimit, SessionLocal, User, engine, now, uid
@@ -55,7 +55,9 @@ def claim_job():
         return row
 
 
+@hdd_store.reading()
 def process_job(job):
+    hdd_store.pin(get_settings().data_dir, job.problem_id)
     latest = {"summary": "검증 워커가 작업을 시작했습니다.", "progress": 0}
     finished = threading.Event()
     lock = threading.Lock()
@@ -194,6 +196,7 @@ def main():
     archive_idle.set()
     from .archive import archive_root, run as run_archive
     archive_root(get_settings().data_dir)
+    hdd_store.active(get_settings().data_dir)
     archive_thread = threading.Thread(target=run_archive, args=(stop_event, drain_event, archive_idle),
                                       name="editor-archive", daemon=True)
     archive_thread.start()

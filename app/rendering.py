@@ -1,6 +1,7 @@
 import re
 import base64
 from pathlib import Path
+from . import hdd_store
 from .config import get_settings
 from .sandbox import SandboxError, safe_output
 from .storage import read_blob
@@ -43,7 +44,8 @@ def statement_tex(doc, language, *, image_files=None, strict_images=True):
 
 def render_statements(job, sandbox):
     from .packages import statement_html
-    destination = get_settings().data_dir / "rendered" / job.id
+    data = get_settings().data_dir
+    destination = hdd_store.active(data) / "rendered" / job.id
     destination.mkdir(parents=True, exist_ok=True)
     results = {}
     for language in job.document["statements"]:
@@ -59,7 +61,7 @@ def render_statements(job, sandbox):
         html_content = html_content.replace("<link rel='stylesheet' href='/assets/katex/katex.min.css'>", "<style>" + css + "</style>")
         for script in ["katex.min.js", "auto-render.min.js"]:
             html_content = html_content.replace(f"<script src='/assets/katex/{script}'></script>", "<script>" + (katex / script).read_text().replace("</script", "<\\/script") + "</script>")
-        (destination / (language + ".html")).write_text(html_content)
+        hdd_store.render(data, destination / (language + ".html"), html_content.encode())
         folder = sandbox.new_folder()
         image_files = {}
         try:
@@ -79,7 +81,7 @@ def render_statements(job, sandbox):
         pdf_path = folder / "run" / "statement.pdf"
         if run["exit_code"] == 0 and run["status"] == "ok" and pdf_path.is_file():
             pdf_bytes = safe_output(pdf_path, 16 * 1024 * 1024)
-            (destination / (language + ".pdf")).write_bytes(pdf_bytes)
+            hdd_store.render(data, destination / (language + ".pdf"), pdf_bytes)
             results[language] = {"html": "OK", "pdf": "OK", "pdf_size": len(pdf_bytes)}
         else:
             results[language] = {"html": "OK", "pdf": "FAILED", "message": (run["stderr"] + run["output"].decode("utf-8", "replace"))[-8192:]}

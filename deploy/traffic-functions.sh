@@ -215,6 +215,10 @@ rollback_release() {
     if [[ -f "${workspace:-}" ]]; then
         # A retained release predating the SSD cutover must not write stale data.
         [[ $("${compose[@]}" exec -T "$api" cat /data/.workspace-uuid) = "$(cat "$workspace")" ]] || return 1
+        # Legacy images would silently recreate SSD files after an HDD cutover.
+        "${compose[@]}" exec -T "$api" sh -ec 'if test -f /data/.hdd-store; then
+            python -c "from app import hdd_store; from app.config import get_settings; hdd_store.active(get_settings().data_dir)"
+        fi' || return 1
         if [[ "$target_worker" != "$old_worker" ]]; then
             local retained
             retained=$("${compose[@]}" ps -aq "$target_worker")

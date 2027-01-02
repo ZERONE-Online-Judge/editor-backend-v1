@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 from sqlalchemy import func, select
+from . import hdd_store
 from . import archive
 from .db import Blob, Job, Problem, SessionLocal, TrashFile, now
 
@@ -12,7 +13,7 @@ LOG = logging.getLogger("editor.trash")
 
 def remove(data, cold, relative):
     with archive._lock(data, relative):
-        path = data / relative
+        path = (data if relative.parts[0] == ".project-use" else hdd_store.active(data)) / relative
         if path.resolve() != path:
             raise archive.ArchiveError("Unexpected trash symlink")
         if cold and relative.parts[0] != ".project-use":
@@ -45,7 +46,7 @@ def release(db, task, data, cold):
         else:
             folder = Path("rendered", key)
             names = set()
-            for root in (data, cold):
+            for root in (hdd_store.active(data), cold):
                 if root and (root / folder).is_dir():
                     if (root / folder).resolve() != root / folder:
                         raise archive.ArchiveError("Unexpected render symlink")

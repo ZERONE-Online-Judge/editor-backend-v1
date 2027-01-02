@@ -1,10 +1,8 @@
 import hashlib
 import io
-import shutil
 import os
-import tempfile
-from pathlib import Path
 from sqlalchemy import select, func, update
+from . import hdd_store
 from .config import get_settings
 from .db import Blob, Problem
 from .domain import fail
@@ -30,8 +28,10 @@ def read_blob_prefix(sha, size):
     path = _blob_file(sha)
     # Eviction publishes the archive before unlinking. An open hot file
     # remains readable even if the worker finishes eviction during this read.
+    data = get_settings().data_dir
+    hdd_store.pin(data, path.relative_to(data))
     try:
-        with path.open("rb", buffering=0) as stream:
+        with (hdd_store.active(data) / path.relative_to(data)).open("rb", buffering=0) as stream:
             return stream.read(size)
     except FileNotFoundError:
         return read_archived_prefix(path, size)
@@ -71,15 +71,7 @@ def put_blob_file(db, problem_id, source):
         with target.open("rb") as stored:
             valid = hashlib.file_digest(stored, "sha256").hexdigest() == sha
     if not valid:
-        fd, tmp = tempfile.mkstemp(dir=target.parent)
-        try:
-            source.seek(0)
-            with os.fdopen(fd, "wb") as stream:
-                shutil.copyfileobj(source, stream, 1024**2)
-            os.replace(tmp, target)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        hdd_store.publish(get_settings().data_dir, target, source, size, sha)
     if not db.get(Blob, (problem_id, sha)):
         db.add(Blob(problem_id=problem_id, sha256=sha, size=size))
         db.flush()

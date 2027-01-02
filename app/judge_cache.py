@@ -16,6 +16,7 @@ import zipfile
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
+from . import hdd_store
 from . import archive
 from .admission import DISK_FLOOR
 from .config import get_settings
@@ -42,13 +43,23 @@ CREATE INDEX IF NOT EXISTS pins_key ON pins(cache_key, expires);
 
 def root(tier):
     data = get_settings().data_dir
+    if preferred() == "hdd":
+        if tier != "hdd":
+            raise OSError("SSD cache disabled")
+        return hdd_store.active(data).parent / "judge-cache"
     base = data if tier == "ssd" else archive.archive_root(data)
     return base / "judge-cache" if base else None
 
 
+def preferred():
+    return "hdd" if hdd_store.enabled(get_settings().data_dir) else "ssd"
+
+
 @contextmanager
 def index():
-    directory = root("ssd")
+    directory = root(preferred())
+    if directory is None:
+        raise OSError("Editor HDD unavailable")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     db = sqlite3.connect(directory / "index.sqlite3", timeout=30)
     db.row_factory = sqlite3.Row
@@ -71,8 +82,10 @@ def path_for(row):
 
 def capacity(db, tier):
     used = db.execute("SELECT COALESCE(SUM(size),0) FROM bundles WHERE tier=?", (tier,)).fetchone()[0]
-    if tier == "ssd":
-        for path in root("ssd").glob("*.task"):
+    if tier == "ssd" and preferred() == "hdd":
+        return {"used": 0, "limit": 0}
+    if tier == preferred():
+        for path in root(tier).glob("*.task"):
             try:
                 used += path.stat().st_size
             except FileNotFoundError:
@@ -143,8 +156,12 @@ def reserve(db, tier, size, now, *, evict=True):
     budget = capacity(db, tier)
     if size > budget["limit"]:
         return False
-    needed = max(budget["used"] + size - budget["limit"],
-                 DISK_FLOOR + size - shutil.disk_usage(directory).free)
+    def available():
+        usage = shutil.disk_usage(directory)
+        if preferred() == "hdd":
+            return hdd_store.remaining(usage)
+        return usage.free - DISK_FLOOR
+    needed = max(budget["used"] + size - budget["limit"], size - available())
     if needed > 0 and evict:
         for row in candidates(db, tier, now):
             if tier == "hdd" or not move(db, row, "hdd", now):
@@ -152,7 +169,7 @@ def reserve(db, tier, size, now, *, evict=True):
             needed -= row["size"]
             if needed <= 0:
                 break
-    return needed <= 0 and shutil.disk_usage(directory).free >= DISK_FLOOR + size
+    return needed <= 0 and available() >= size
 
 
 def prepare(manifest, blobs, title=""):
@@ -167,7 +184,7 @@ def prepare(manifest, blobs, title=""):
     # A single bounded writer protects physical capacity across worker restarts.
     # API reads use WAL and never wait for the archive copy.
     title = (title or "")[:120]
-    with archive._lock(settings.data_dir, "judge-cache-writer"), index() as db:
+    with archive._lock(settings.data_dir, "judge-cache-writer"), hdd_store.writer(settings.data_dir), index() as db:
         now = int(time.time())
         row = db.execute("SELECT * FROM bundles WHERE cache_key=?", (key,)).fetchone()
         if row:
@@ -176,14 +193,14 @@ def prepare(manifest, blobs, title=""):
                 remove(db, row)
                 row = None
         if row:
-            if row["tier"] == "hdd":
+            if row["tier"] == "hdd" and preferred() == "ssd":
                 move(db, row, "ssd", now)
             checksum, size = row["sha256"], row["size"]
             db.execute("UPDATE bundles SET used=?,project=?,title=? WHERE cache_key=?",
                        (now, manifest["project_id"], title, key))
         else:
             upper = sum(sizes.values()) + 4096 + len(sizes) * 512
-            for tier in ("ssd", "hdd"):
+            for tier in (("hdd",) if preferred() == "hdd" else ("ssd", "hdd")):
                 if reserve(db, tier, upper, now):
                     break
             else:
@@ -212,14 +229,15 @@ def publish_task(path, checksum):
     """Tool/stress payloads contain a unique operation ID. Never archive them."""
     if not HASH.fullmatch(checksum):
         raise ValueError("Invalid task checksum")
-    folder = root("ssd")
+    folder = root(preferred())
     target = folder / (checksum + ".task")
-    with archive._lock(get_settings().data_dir, "judge-cache-writer"), index() as db:
+    data = get_settings().data_dir
+    with archive._lock(data, "judge-cache-writer"), hdd_store.writer(data), index() as db:
         if target.is_file():
             target.touch()
             return
         size = path.stat().st_size
-        if not reserve(db, "ssd", size, int(time.time())):
+        if not reserve(db, preferred(), size, int(time.time())):
             raise OSError("Editor judge cache has no free capacity")
         with tempfile.NamedTemporaryFile(dir=folder, suffix=".building", delete=False) as handle:
             temporary = Path(handle.name)
@@ -238,7 +256,7 @@ def publish_task(path, checksum):
 def release_task(checksum):
     if get_settings().judge_cache_enabled and HASH.fullmatch(checksum):
         try:
-            (root("ssd") / (checksum + ".task")).unlink(missing_ok=True)
+            (root(preferred()) / (checksum + ".task")).unlink(missing_ok=True)
         except OSError:
             LOG.exception("Editor task will expire automatically")
 
@@ -262,7 +280,7 @@ def maintain(stopped):
             now = int(time.time())
             db.execute("DELETE FROM pins WHERE expires<=?", (now,))
             db.commit()
-            for tier in ("hdd", "ssd"):
+            for tier in (("hdd",) if preferred() == "hdd" else ("hdd", "ssd")):
                 directory = root(tier)
                 if directory is None or not directory.exists():
                     continue
@@ -286,7 +304,7 @@ def maintain(stopped):
                         p.suffix == ".zip" and HASH.fullmatch(p.stem) and p.stem not in known
                     ):
                         p.unlink(missing_ok=True)
-            if root("hdd"):
+            if preferred() == "ssd" and root("hdd"):
                 for row in candidates(db, "ssd", now, now - DAY, limit=4):
                     if stopped():
                         return
@@ -325,7 +343,7 @@ def download(checksum: str, member: str, job: str = "", until: int = 0, ticket: 
         raise HTTPException(404)
     if checksum == member:
         try:
-            source = (root("ssd") / (checksum + ".task")).open("rb")
+            source = (root(preferred()) / (checksum + ".task")).open("rb")
         except FileNotFoundError:
             pass
         else:

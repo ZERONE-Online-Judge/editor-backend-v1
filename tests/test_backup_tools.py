@@ -99,6 +99,11 @@ class BackupSetup:
 
 
 class BackupFixture(BackupSetup, unittest.TestCase):
+    def test_ignore_transient_containers_using_the_api_image(self):
+        with patch.object(backup, "run", return_value=b"container-id\n") as run:
+            self.assertEqual(self.tool.db_container("api"), "container-id")
+        self.assertIn("label=com.docker.compose.oneoff=False", run.call_args.args[0])
+
     def test_database_reference_checks_detect_missing_and_same_size_corrupt_files(self):
         self.assertEqual(backup.validate_blobs(self.tool.root / "data", self.manifest, hashes=True), 1)
         self.blob.write_bytes(b"x" * self.blob.stat().st_size)

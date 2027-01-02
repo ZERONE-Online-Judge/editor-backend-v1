@@ -1,3 +1,4 @@
+from . import hdd_store
 from .judge_catalog import ACTIVE_LANGUAGES, PROFILES, canonical_language, CATALOG_ID, CATALOG_DIGEST
 from .catalog_migration import migrated_document
 import copy
@@ -141,9 +142,10 @@ def build_package(job, testsets, report=None):
     for name, tests in (testsets.items() if job.options.get("verify", True) or job.options.get("export_format") == "linux" else []):
         doc["testsets"][name]["tests"] = {str(t["index"]): {key: value for key, value in t.items() if key in {"index", "input_sha", "answer_sha", "command", "group", "points", "description", "sample", "statement_input", "statement_output", "verify_statement_io"}} for t in tests}
         doc["testsets"][name]["script"] = ""
-    destination = get_settings().data_dir / "packages" / (job.id + ".zip")
+    data = get_settings().data_dir
+    destination = hdd_store.active(data) / "packages" / (job.id + ".zip")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+    with hdd_store.package(data, destination) as archive:
         archive.writestr("editor.json", json.dumps({"format": "zoj-editor-v1", "revision": job.revision, "source_document_hash": job.document_hash, "catalog_id": CATALOG_ID, "catalog_digest": CATALOG_DIGEST, "verified": bool(job.options["verify"]), "document": doc}, ensure_ascii=False))
         archive.writestr("problem.xml", descriptor(job, testsets))
         for sha in references(doc):

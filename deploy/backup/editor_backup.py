@@ -126,6 +126,13 @@ def storage_snapshot(data):
 
 def validate_blobs(data, manifest, *, hashes=False, archive=None):
     seen = set()
+    active = Path(data)
+    marker = active / ".hdd-store"
+    if marker.exists():
+        if (archive is None or marker.is_symlink() or marker.read_bytes() != (archive / ".editor-volume").read_bytes()
+                or not (archive / "active").is_dir() or (archive / "active").is_symlink()):
+            raise RuntimeError("Editor HDD identity changed")
+        active = archive / "active"
     for blob in manifest["blobs"]:
         sha, size = blob["sha256"], blob["size"]
         if not re.fullmatch(r"[a-f0-9]{64}", sha) or not isinstance(size, int) or size < 0:
@@ -133,7 +140,7 @@ def validate_blobs(data, manifest, *, hashes=False, archive=None):
         if sha in seen:
             raise RuntimeError("Duplicate blob reference in database manifest")
         seen.add(sha)
-        path = Path(data) / "blobs" / sha[:2] / sha
+        path = active / "blobs" / sha[:2] / sha
         if archive and not path.exists() and not path.is_symlink():
             cold = archive / "blobs" / sha[:2] / (sha + ".gz")
             if cold.is_file() and not cold.is_symlink():
@@ -238,7 +245,8 @@ class Backup:
                         raise RuntimeError("Invalid active Editor release slot")
                     service = "api-" + slots[0]
         rows = run(["docker", "ps", "--filter", "label=com.docker.compose.project=zoj-editor",
-                    "--filter", f"label=com.docker.compose.service={service}", "--format", "{{.ID}}"]).decode().split()
+                    "--filter", f"label=com.docker.compose.service={service}",
+                    "--filter", "label=com.docker.compose.oneoff=False", "--format", "{{.ID}}"]).decode().split()
         if len(rows) != 1:
             raise RuntimeError(f"Expected exactly one running Editor {service} container")
         return rows[0]

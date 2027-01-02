@@ -1,11 +1,5 @@
-# All releases read the same cold files. Only the active worker may evict.
-x-reader: &reader
-  volumes:
-    - type: volume
-      source: editor-archive
-      target: /data/archive
-      read_only: true
-      volume: {nocopy: true}
+# The API publishes uploads and restores compressed files under the same
+# volume lock as the worker. Only the worker initiates idle compression.
 x-writer: &writer
   volumes:
     - type: volume
@@ -13,9 +7,9 @@ x-writer: &writer
       target: /data/archive
       volume: {nocopy: true}
 services:
-  api: *reader
-  api-blue: *reader
-  api-green: *reader
+  api: *writer
+  api-blue: *writer
+  api-green: *writer
   worker: *writer
   worker-blue: *writer
   worker-green: *writer

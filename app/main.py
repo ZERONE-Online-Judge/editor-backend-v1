@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
+from . import hdd_store
 from . import shared_folders, auth, collaboration, downloads, jobs, problems, packages, folders, zoj, library, revision_updates, revision_history, blob_text_formats
 from .config import get_settings
 from . import judge_cache, inbox, core_admin, judge_bridge, public_judge_status
@@ -11,6 +12,7 @@ from .db import Base, engine
 
 @asynccontextmanager
 async def lifespan(app):
+    hdd_store.active(get_settings().data_dir)
     app.state.public_judge_status = public_judge_status.PublicJudgeStatus()
     if get_settings().env != "production":
         Base.metadata.create_all(engine)
@@ -24,6 +26,14 @@ async def lifespan(app):
 
 app = FastAPI(title="ZOJ Editor API", version="0.1.0", lifespan=lifespan,
               dependencies=[Depends(auth.check_browser_request)])
+
+
+app.add_middleware(hdd_store.ReadLifetime)
+
+
+@app.exception_handler(hdd_store.CapacityError)
+async def storage_full(request, error):
+    return JSONResponse({"error": {"code": "storage_full", "message": str(error)}}, status_code=507)
 
 
 @app.exception_handler(HTTPException)

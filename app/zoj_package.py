@@ -1,3 +1,4 @@
+from . import hdd_store
 from .judge_catalog import ACTIVE_LANGUAGES, CATALOG_ID, CATALOG_DIGEST, canonical_language, runtime_profile_id
 from .catalog_migration import migrated_document
 from .language_limits import exported_limits
@@ -101,7 +102,8 @@ def build_zoj_package(job, testsets):
     for name, tests in testsets.items():
         doc["testsets"][name]["script"] = ""
         doc["testsets"][name]["tests"] = {str(t["index"]): {k: v for k, v in t.items() if k in {"index", "input_sha", "answer_sha", "command", "group", "points", "description", "sample", "statement_input", "statement_output", "verify_statement_io"}} for t in tests}
-    destination = settings.data_dir / "packages" / (job.id + ".zip")
+    data = settings.data_dir
+    destination = hdd_store.active(data) / "packages" / (job.id + ".zip")
     destination.parent.mkdir(parents=True, exist_ok=True)
     manifest = {"format": "zoj-problem", "version": 1, "problem": {}, "assets": [], "testcase_sets": [], "files": []}
     mappings = {}
@@ -110,7 +112,7 @@ def build_zoj_package(job, testsets):
         for test in testsets[name] if test.get("sample")])
     created = datetime.now(timezone.utc).isoformat()
     total = 0
-    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+    with hdd_store.package(data, destination) as archive:
         def file(path, content):
             nonlocal total
             sha = hashlib.sha256(content).hexdigest()
