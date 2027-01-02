@@ -219,3 +219,20 @@ def test_hdd_backup_manifest(disk):
     os.utime(path, (1, 1))
     assert archive.evict(data, rel, 10, sha, len(source))
     assert validate_blobs(data, manifest, hashes=True, archive=hdd) == 1
+
+
+def test_large_project_pins_share_one_descriptor_per_reader(disk):
+    data, _ = disk
+    with store.reading():
+        for n in range(5000):
+            store.pin(data, Path("blobs", str(n)))
+        assert len(store._readers.get()) == 1
+        with store.reading():
+            store.pin(data, Path("blobs/4999"))
+        for n in (0, 2500, 4999):
+            with store.unused(data, Path("blobs", str(n))) as free:
+                assert not free
+        with store.unused(data, Path("blobs/5000")) as free:
+            assert free
+    with store.unused(data, Path("blobs/4999")) as free:
+        assert free

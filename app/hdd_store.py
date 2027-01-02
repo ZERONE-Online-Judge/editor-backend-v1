@@ -7,6 +7,8 @@ import io
 import os
 from pathlib import Path
 import shutil
+import struct
+import sys
 import tempfile
 import zipfile
 
@@ -46,6 +48,9 @@ def active(data):
 # A response may still be streaming after the endpoint returns. Keep shared
 # leases until ASGI finishes sending it, or the worker completes its job.
 _readers = ContextVar("editor_readers", default=None)
+# Some Python builds omit the Linux OFD constants even on supported hosts.
+_SETLK = getattr(fcntl, "F_OFD_SETLK", 37)
+_SETLKW = getattr(fcntl, "F_OFD_SETLKW", 38)
 
 
 @contextmanager
@@ -69,26 +74,33 @@ class ReadLifetime:
             await self.app(scope, receive, send)
 
 
-def _lease(data, key):
+def _lease(data):
     directory = data / ".archive-locks"
     directory.mkdir(mode=0o700, exist_ok=True)
-    kind = "file" if isinstance(key, Path) else "project"
-    return directory / (kind + "-" + hashlib.sha256(str(key).encode()).hexdigest()[:3])
+    return directory / "readers"
+
+
+def _region(key, mode):
+    # Linux 64-bit struct flock. OFD locks are owned by the open description,
+    # so closing one request never releases another thread's locks. Each key
+    # occupies a byte range beyond EOF without allocating file data.
+    if sys.platform != "linux" or struct.calcsize("@hhqqi0q") != 32:
+        raise RuntimeError("HDD leases require a 64-bit Linux host")
+    kind = "file:" if isinstance(key, Path) else "project:"
+    offset = int.from_bytes(hashlib.sha256((kind + str(key)).encode()).digest()[:7], "big")
+    return struct.pack("@hhqqi0q", mode, os.SEEK_SET, offset, 1, 0)
 
 
 def pin(data, key):
     readers = _readers.get()
     if readers is None or not enabled(data):
         return
-    path = _lease(data, key)
-    if path not in readers:
-        handle = path.open("a")
-        try:
-            fcntl.flock(handle, fcntl.LOCK_SH)
-            readers[path] = handle
-        except BaseException:
+    # One descriptor per request/job even for projects with thousands of blobs.
+    if data not in readers:
+        handle = _lease(data).open("a+b")
+        if readers.setdefault(data, handle) is not handle:
             handle.close()
-            raise
+    fcntl.fcntl(readers[data], _SETLKW, _region(key, fcntl.F_RDLCK))
 
 
 @contextmanager
@@ -96,9 +108,9 @@ def unused(data, key):
     if not enabled(data):
         yield True
         return
-    with _lease(data, key).open("a") as handle:
+    with _lease(data).open("a+b") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.fcntl(handle, _SETLK, _region(key, fcntl.F_WRLCK))
         except BlockingIOError:
             yield False
         else:
