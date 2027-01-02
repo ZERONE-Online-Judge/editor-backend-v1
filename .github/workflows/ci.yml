@@ -23,15 +23,26 @@ jobs:
       - name: Exercise real gateway cutover and recovery
         run: bash deploy/tests/blue-green-smoke.sh
   test:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     env:
       EDITOR_AUTH_MODE: local
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - run: pip install -r requirements.txt
+      - name: Check recent sandbox verification
+        id: sandbox_policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python deploy/sandbox_ci_policy.py
       - name: Install the backup integration test dependency
         run: |
           sudo apt-get update -qq
@@ -53,22 +64,27 @@ jobs:
             --entrypoint python zoj-editor-api:ci -c \
             'import os; from app.main import app; from alembic.config import Config; assert os.getuid() == 1000; assert app.title == "ZOJ Editor API"; assert Config("alembic.ini").get_main_option("script_location") == "migrations"'
       - name: Reserve disk for the pinned toolchains
+        if: steps.sandbox_policy.outputs.reuse != 'true'
         run: |
           # These unused SDKs exist only on the disposable GitHub-hosted VM.
           sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet
           available_kb=$(df --output=avail -k / | tail -1)
           test "$available_kb" -ge 30000000
       - name: Build isolated execution images
+        if: steps.sandbox_policy.outputs.reuse != 'true'
         run: |
           catalog_tag="catalog-$(python -c 'from app.judge_catalog import CATALOG_DIGEST; print(CATALOG_DIGEST[:24])')"
           docker build -t "zoj-editor-runtime:$catalog_tag" runner
           docker build -t "zoj-editor-renderer:$catalog_tag" -f runner/Renderer.Dockerfile runner
           docker build -t zoj-editor-taskfs:v1 -f taskfs/Dockerfile .
       - name: Verify finite workspace disk capacity
+        if: steps.sandbox_policy.outputs.reuse != 'true'
         run: python deploy/check_sandbox_disk.py
       - name: Execute real sandbox tests
+        if: steps.sandbox_policy.outputs.reuse != 'true'
         run: RUN_SANDBOX_TESTS=1 pytest -q -m sandbox
       - name: Verify four concurrent finite helpers
+        if: steps.sandbox_policy.outputs.reuse != 'true'
         run: |
           python deploy/check_sandbox_disk.py
           catalog_tag="catalog-$(python -c 'from app.judge_catalog import CATALOG_DIGEST; print(CATALOG_DIGEST[:24])')"
@@ -79,7 +95,7 @@ jobs:
           export EDITOR_TASKFS_TEST_OUTPUT_DIR="${{ runner.temp }}/zoj-taskfs-proof"
           RUN_TASKFS_INTEGRATION_TESTS=1 pytest -q -m taskfs_integration
       - name: Preserve helper integration evidence
-        if: always()
+        if: always() && steps.sandbox_policy.outputs.reuse != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: editor-taskfs-integration
