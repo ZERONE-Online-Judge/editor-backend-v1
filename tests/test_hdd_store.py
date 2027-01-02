@@ -123,7 +123,7 @@ def test_concurrent_reservations_serialize(disk, monkeypatch):
     data, hdd = disk
     monkeypatch.setattr(store, "HEADROOM", 50 * store.GIB)
     def usage(root):
-        used = sum(p.stat().st_size for p in (hdd / "active").iterdir())
+        used = sum(p.stat().st_size for p in (hdd / "active").iterdir() if p.name.isdecimal())
         return SimpleNamespace(free=store.HEADROOM+store.METADATA+4096-used, used=used)
     monkeypatch.setattr(store.shutil, "disk_usage", usage)
     def publish(name):
